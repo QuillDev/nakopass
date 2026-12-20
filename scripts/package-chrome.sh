@@ -34,5 +34,5 @@ wasm-bindgen --target web --no-typescript --remove-name-section --out-dir ../ext
 cd ../extension
 cp "$assets"/Inter-*.ttf rune/
 rm -f "$archive"
-zip -qr "$archive" manifest.json ./*.js popup.html popup.css icons/*.png LICENSE-lucide rune
+zip -qr "$archive" manifest.json ./*.js popup.html import.html popup.css icons/*.png LICENSE-lucide rune
 unzip -tq "$archive"

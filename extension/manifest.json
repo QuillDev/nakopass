@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9AsMQ4ZhTI22IC+aH/RGuPT74eNzmOfKSzNFLLUXLYx51177RPe+vgVf4rIQblX4mOlRnmm5adnWD65HqKE2+7VpGytMuLXoPYNcDEjzIMibNeURYaw8DNl0tGuUiU5ieGLiEitDSFAzVthFR7XXDuiGw9GL2MEWC/5jozHjQqTh9Ns8x1TP/UFmNo/jIs6RlNlrK0e8E4df5kO2h2rl5F5Gb4mV/4KO8aJdJ93cCTvvgodOj3c/Jv+ub6Oki8DxOMi+VuHdjlI0KCYGCj6UQ44Wf2wsvE+lHThcFt48Q0HSrj0IP9VSNczjHjq5Ht6gLOcq1VDEU1S8MMW2+KBJ7wIDAQAB",
   "name": "nakopass",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
-  "description": "Click to arm one passkey save or sign-in. Connect your vault through Nako Portal.",
+  "description": "Passkeys, passwords, and OTPs synced through Nako Portal.",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

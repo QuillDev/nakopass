@@ -1,6 +1,6 @@
 use super::*;
 use nako_client_api as api;
-use nako_client_contracts::{AgentPasskeyInfo, PortalRole};
+use nako_client_contracts::{AgentPasskeyInfo, PortalRole, VaultLoginInfo};
 use reqwest::{
     Client,
     header::{COOKIE, ORIGIN},
@@ -14,6 +14,7 @@ const STORAGE: &str = "Could not access Android secure storage.";
 const NETWORK: &str = "Could not reach portal. Check your connection and retry.";
 
 pub(super) fn request(handle: AppHandle<State>, action: Action) {
+    let resets_vault = !matches!(action, Action::RevealLogin(_) | Action::Totp(_));
     std::thread::spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -21,8 +22,9 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
             .map_err(|_| "Could not start portal connection.")
             .and_then(|rt| rt.block_on(run(&handle, action)));
         handle.update(move |s, _| {
-            if result.is_err() {
+            if result.is_err() && resets_vault {
                 s.vault.keys.clear();
+                s.vault.logins.clear();
                 s.vault.connected = false;
             }
             s.finish(result.map_err(String::from));
@@ -30,11 +32,13 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
     });
 }
 
-async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'static str> {
+async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'static str> {
     let store = Credentials::system();
     if matches!(action, Action::Disconnect) {
         store.delete(SERVICE).map_err(|_| STORAGE)?;
-        return Ok(Vault::default());
+        return Ok(Reply::Vault {
+            vault: Vault::default(),
+        });
     }
     let connecting = matches!(action, Action::Connect(_));
     let (origin, session) = if let Action::Connect(ref raw) = action {
@@ -63,7 +67,9 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'stati
         (origin, session)
     } else {
         let Some(entry) = store.read(SERVICE).map_err(|_| STORAGE)? else {
-            return Ok(Vault::default());
+            return Ok(Reply::Vault {
+                vault: Vault::default(),
+            });
         };
         (
             entry.account().to_owned(),
@@ -77,10 +83,38 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'stati
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| NETWORK)?;
+
+    if let Action::RevealLogin(id) = action {
+        let secret = call(&client, &origin, &session, api::reveal_vault_login(&id)).await?;
+        return Ok(Reply::Secret {
+            secret: RevealedLogin {
+                id: secret.id,
+                username: secret.username,
+                password: secret.password,
+                notes: secret.notes,
+                has_totp: secret.has_totp,
+                totp: secret.totp.map(|t| TotpCode {
+                    code: t.code,
+                    remaining_ms: t.remaining_ms,
+                }),
+            },
+        });
+    }
+    if let Action::Totp(id) = action {
+        let totp = call(&client, &origin, &session, api::vault_login_totp(&id)).await?;
+        return Ok(Reply::Totp {
+            id,
+            totp: TotpCode {
+                code: totp.code,
+                remaining_ms: totp.remaining_ms,
+            },
+        });
+    }
+
     let me = call(&client, &origin, &session, api::get_me()).await?;
     if !me.signed_in || me.role != Some(PortalRole::Owner) {
         store.delete(SERVICE).map_err(|_| STORAGE)?;
-        return Err("Sign in as the portal owner to manage passkeys.");
+        return Err("Sign in as the portal owner to manage your vault.");
     }
     if connecting {
         store
@@ -93,7 +127,7 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'stati
     };
     if !me.connected {
         vault.message = "The agent is offline.".into();
-        return Ok(vault);
+        return Ok(Reply::Vault { vault });
     }
     if let Action::Remove(id) = action {
         let removed = call(
@@ -107,6 +141,20 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'stati
             "Passkey deleted"
         } else {
             "Passkey already removed"
+        }
+        .into();
+    } else if let Action::RemoveLogin(id) = action {
+        let removed = call(
+            &client,
+            &vault.origin,
+            &session,
+            api::remove_vault_login(&id),
+        )
+        .await?;
+        vault.message = if removed.removed {
+            "Login deleted"
+        } else {
+            "Login already removed"
         }
         .into();
     }
@@ -129,8 +177,35 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Vault, &'stati
             },
         )
         .collect();
+    let login_rows = call(&client, &vault.origin, &session, api::list_vault_logins())
+        .await
+        .unwrap_or_default();
+    vault.logins = login_rows
+        .into_iter()
+        .map(
+            |VaultLoginInfo {
+                 id,
+                 label,
+                 username,
+                 uris,
+                 folder,
+                 has_password,
+                 has_totp,
+                 ..
+             }| Login {
+                id,
+                label,
+                username,
+                uris,
+                folder,
+                has_password,
+                has_totp,
+                here: false,
+            },
+        )
+        .collect();
     vault.connected = true;
-    Ok(vault)
+    Ok(Reply::Vault { vault })
 }
 
 async fn call<T: serde::de::DeserializeOwned>(

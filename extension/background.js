@@ -1,6 +1,50 @@
 /** MV3 background service worker for nakopass (click-to-arm passkey saver & browser sign-in). */
 import { createPasskeyCredential, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
-import { checkPortal, listPasskeys, savePasskey, assertPasskey, deletePasskey } from "./portal.js";
+import {
+  checkPortal,
+  listPasskeys,
+  savePasskey,
+  assertPasskey,
+  deletePasskey,
+  listLogins,
+  revealLogin,
+  getLoginTotp,
+  deleteLogin,
+  importBitwarden,
+} from "./portal.js";
+
+const LOGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+function extractHost(raw) {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (!clean || clean.startsWith("androidapp://")) return null;
+  try {
+    const parsed = new URL(clean.includes("://") ? clean : `https://${clean}`);
+    return parsed.hostname.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function baseDomain(host) {
+  const parts = host.replace(/^www\./, "").split(".").filter(Boolean);
+  if (parts.length <= 2) return parts.join(".");
+  const tail = parts.slice(-2).join(".");
+  if (/^(?:co|com|org|net|gov|edu)\.[a-z]{2}$/.test(tail) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return tail;
+}
+
+function loginMatchesHost(uris, tabHost) {
+  if (!tabHost || !Array.isArray(uris)) return false;
+  const tabBase = baseDomain(tabHost);
+  return uris.some((raw) => {
+    const host = extractHost(raw);
+    if (!host) return false;
+    return host === tabHost || tabHost.endsWith(`.${host}`) || host.endsWith(`.${tabHost}`) || baseDomain(host) === tabBase;
+  });
+}
 
 const ARM_TTL_MS = 3 * 60 * 1000;
 const DISARM_ALARM_PREFIX = "nako-disarm-";
@@ -262,6 +306,43 @@ async function handleWebAuthnGet(msg, sender) {
   return { ok: true, publicResponse, passkey: saved };
 }
 
+async function requireConnectedPortal() {
+  const { portalUrl } = await readLocal();
+  const portal = await checkPortal(portalUrl);
+  if (portal.status !== "connected") {
+    return { ok: false, error: portal.message || "Connect your Nako Portal first" };
+  }
+  return { ok: true, portalUrl };
+}
+
+async function removeLogin(id, tabId) {
+  const clean = String(id || "").trim();
+  if (!LOGIN_ID_RE.test(clean)) return { ok: false, error: "Invalid login ID" };
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return conn;
+  const res = await deleteLogin(conn.portalUrl, clean);
+  if (!res.ok) return res;
+  await chrome.storage.local.set({
+    lastResult: { ok: true, message: res.data?.removed ? "Deleted login" : "Login already removed", at: Date.now(), tabId: tabId ?? null },
+  });
+  return { ok: true, removed: Boolean(res.data?.removed) };
+}
+
+async function runBitwardenImport(rawJson, tabId) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return { ok: false, error: "Select a Bitwarden JSON export" };
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return conn;
+  const res = await importBitwarden(conn.portalUrl, rawJson);
+  if (!res.ok) return res;
+  const d = res.data || {};
+  const totalLogins = (d.logins_imported || 0) + (d.logins_updated || 0);
+  const totalPasskeys = (d.passkeys_imported || 0) + (d.passkeys_updated || 0);
+  await chrome.storage.local.set({
+    lastResult: { ok: true, message: `Imported ${totalLogins} logins and ${totalPasskeys} passkeys`, at: Date.now(), tabId: tabId ?? null },
+  });
+  return { ok: true, data: d };
+}
+
 async function removePasskey(name, tabId) {
   const clean = String(name || "").trim();
   if (!/^PASSKEY_[A-Z0-9_]+$/.test(clean)) return { ok: false, error: "Invalid passkey name" };
@@ -356,9 +437,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const portal = await checkPortal(portalUrl);
       let allPasskeys = [];
       let sitePasskeys = [];
+      let allLogins = [];
+      let siteLogins = [];
       if (portal.status === "connected") {
-        allPasskeys = await listPasskeys(portalUrl);
+        [allPasskeys, allLogins] = await Promise.all([listPasskeys(portalUrl), listLogins(portalUrl)]);
         sitePasskeys = tabHost ? allPasskeys.filter((p) => rpIdMatchesHost(p.rp_id, tabHost)) : allPasskeys;
+        siteLogins = tabHost ? allLogins.filter((l) => loginMatchesHost(l.uris, tabHost)) : allLogins;
       }
 
       const key = `notice:${tabId}`;
@@ -379,6 +463,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         portal,
         sitePasskeys,
         allPasskeys,
+        siteLogins,
+        allLogins,
       });
     })();
     return true;
@@ -414,6 +500,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "remove_passkey") {
     removePasskey(msg.name, msg.tabId).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "reveal_login") {
+    (async () => {
+      const clean = String(msg.id || "").trim();
+      if (!LOGIN_ID_RE.test(clean)) return sendResponse({ ok: false, error: "Invalid login ID" });
+      const conn = await requireConnectedPortal();
+      if (!conn.ok) return sendResponse(conn);
+      sendResponse(await revealLogin(conn.portalUrl, clean));
+    })();
+    return true;
+  }
+
+  if (msg.type === "totp_login") {
+    (async () => {
+      const clean = String(msg.id || "").trim();
+      if (!LOGIN_ID_RE.test(clean)) return sendResponse({ ok: false, error: "Invalid login ID" });
+      const conn = await requireConnectedPortal();
+      if (!conn.ok) return sendResponse(conn);
+      sendResponse(await getLoginTotp(conn.portalUrl, clean));
+    })();
+    return true;
+  }
+
+  if (msg.type === "remove_login") {
+    removeLogin(msg.id, msg.tabId).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "import_bitwarden") {
+    runBitwardenImport(msg.json, msg.tabId).then(sendResponse);
     return true;
   }
 

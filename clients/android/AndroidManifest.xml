@@ -1,6 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="bot.nako.pass" android:versionCode="2" android:versionName="0.2.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="bot.nako.pass" android:versionCode="@VERSION_CODE@" android:versionName="@VERSION_NAME@">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <application android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true"
     android:label="nakopass" android:icon="@drawable/icon" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
     <activity android:name=".PassActivity" android:exported="true" android:launchMode="singleTask"
@@ -12,5 +13,10 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <provider
+        android:name=".UpdateProvider"
+        android:authorities="bot.nako.pass.update"
+        android:exported="false"
+        android:grantUriPermissions="true" />
   </application>
 </manifest>

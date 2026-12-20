@@ -33,3 +33,9 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         handle.update(move |s, _| s.finish(result));
     });
 }
+
+pub(super) fn check_update(_handle: AppHandle<State>) {}
+
+pub(super) fn install_update(_version: &str) -> Result<(), String> {
+    Ok(())
+}

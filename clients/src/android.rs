@@ -1,17 +1,96 @@
 use super::*;
 use nako_client_api as api;
 use nako_client_contracts::{AgentPasskeyInfo, PortalRole, VaultLoginInfo};
+use nako_client_updater::CheckOutcome;
 use reqwest::{
     Client,
     header::{COOKIE, ORIGIN},
     redirect::Policy,
 };
 use rune::credentials::Credentials;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const SERVICE: &str = "bot.nako.pass.portal";
 const STORAGE: &str = "Could not access Android secure storage.";
 const NETWORK: &str = "Could not reach portal. Check your connection and retry.";
+const MANIFEST_URL: &str =
+    "https://github.com/QuillDev/nakopass/releases/download/android-latest/latest.json";
+const UPDATER_PUBKEY: &str = include_str!("../pubkey.txt");
+
+static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
+
+struct CheckingGuard;
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        UPDATE_CHECKING.store(false, Ordering::Release);
+    }
+}
+
+fn current_version() -> &'static str {
+    option_env!("NAKOPASS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub(super) fn check_update(handle: AppHandle<State>) {
+    if matches!(
+        std::env::var("NAKOPASS_NO_AUTO_UPDATE").as_deref(),
+        Ok("1" | "true" | "TRUE")
+    ) {
+        return;
+    }
+    let Some(platform) = nako_client_updater::current_platform() else {
+        return;
+    };
+    if UPDATE_CHECKING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _guard = CheckingGuard;
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        let url = std::env::var("NAKOPASS_UPDATE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| MANIFEST_URL.to_owned());
+        let Ok(client) = Client::builder()
+            .user_agent(format!("nakopass/{}", current_version()))
+            .timeout(Duration::from_secs(120))
+            .build()
+        else {
+            return;
+        };
+        let target_apk = std::env::temp_dir().join("update.apk");
+        if let Ok(CheckOutcome::Ready { version, .. }) = rt.block_on(
+            nako_client_updater::check_and_stage_for(
+                &client,
+                &url,
+                UPDATER_PUBKEY,
+                platform,
+                current_version(),
+                &target_apk,
+                "nakopass",
+                None,
+                |_| {},
+            ),
+        ) {
+            handle.update(move |s, _| {
+                s.update_ready = Some(version);
+            });
+        }
+    });
+}
+
+pub(super) fn install_update(version: &str) -> Result<(), String> {
+    std::fs::write(std::env::temp_dir().join("install.request"), version)
+        .map_err(|_| "Could not start the Android installer.".to_owned())
+}
 
 pub(super) fn request(handle: AppHandle<State>, action: Action) {
     let resets_vault = !matches!(action, Action::RevealLogin(_) | Action::Totp(_));

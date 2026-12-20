@@ -160,6 +160,7 @@ struct State {
     all: bool,
     busy: bool,
     error: String,
+    update_ready: Option<String>,
 }
 
 impl State {
@@ -181,6 +182,7 @@ impl State {
             all: false,
             busy: false,
             error: String::new(),
+            update_ready: None,
         }
     }
     fn run(&mut self, action: Action) {
@@ -668,7 +670,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     let mut page = col()
         .key("root")
-        .on_mount(|s: &mut State, _| s.run(Action::Refresh))
+        .on_mount(|s: &mut State, _| {
+            s.run(Action::Refresh);
+            platform::check_update(s.handle.clone());
+        })
         .w_full()
         .h_full()
         .pt(top + 16.)
@@ -687,6 +692,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(title(k, "nakopass"))
         .child(el().grow(1.));
+    if let Some(version) = s.update_ready.clone() {
+        header = header.child(
+            Button::new("Update")
+                .icon(&icons::ARROW_DOWN_TO_LINE)
+                .variant(Style::Submit)
+                .on_press(move |s: &mut State| {
+                    if let Err(err) = platform::install_update(&version) {
+                        s.error = err;
+                    }
+                })
+                .build(k),
+        );
+    }
     let v = &s.vault;
     let browsing = !s.busy && v.connected && v.armed.is_none() && matches!(s.page, Page::List);
     if browsing {
@@ -703,7 +721,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             IconButton::new(&icons::REFRESH)
                 .variant(IconButtonVariant::Ghost)
                 .label("Refresh")
-                .on_press(|s: &mut State| s.run(Action::Refresh))
+                .on_press(|s: &mut State| {
+                    s.run(Action::Refresh);
+                    if s.update_ready.is_none() {
+                        platform::check_update(s.handle.clone());
+                    }
+                })
                 .build(k),
         );
         if v.site.is_some() {

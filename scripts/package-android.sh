@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Local preview APK. Signing is deliberately separate from Nako's release keys.
+# Builds and signs the nakopass Android APK.
+# Uses release signing when NAKOPASS_ANDROID_KEYSTORE + NAKOPASS_ANDROID_KEYSTORE_PASSWORD
+# are set; otherwise falls back to a local preview keystore separate from Nako's release keys.
 set -euo pipefail
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK directory}"
 ndk=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
@@ -27,8 +29,12 @@ case ${1:-arm64-v8a} in
     *) echo 'Expected arm64-v8a or x86_64' >&2; exit 2;;
 esac
 
-mkdir -p dist
-out="$PWD/dist/nakopass-$abi.apk"
+base_ver=$(sed -nE 's/^version = "([^"]+)"/\1/p' clients/Cargo.toml | head -n1)
+version="${VERSION:-${base_ver:-0.3.0}}"
+version_code="${VERSION_CODE:-3}"
+
+out="${OUT_APK:-$PWD/dist/nakopass-$abi.apk}"
+mkdir -p "$(dirname "$out")"
 
 if [[ -z ${CARGO_TARGET_DIR:-} ]]; then
   base_target="$PWD/clients/target"
@@ -51,6 +57,7 @@ cd clients
 cc="$bin/${target}${api}-clang"
 key=${target//-/_}
 export "CC_$key=$cc" "AR_$key=$bin/llvm-ar" "CARGO_TARGET_${key^^}_LINKER=$cc"
+export NAKOPASS_VERSION="$version"
 
 cargo_flags=(--release --locked --target "$target")
 if [[ ${CARGO_OFFLINE:-0} == 1 ]]; then
@@ -156,15 +163,42 @@ PY
   fi
 fi
 
+sed \
+  -e "s/@VERSION_CODE@/$version_code/g" \
+  -e "s/@VERSION_NAME@/$version/g" \
+  android/AndroidManifest.xml > "$work/AndroidManifest.xml"
+
 "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
-"$tools/aapt2" link -I "$jar" --manifest android/AndroidManifest.xml -o "$work/raw.apk" "$work/res.zip"
+"$tools/aapt2" link \
+  -I "$jar" \
+  --manifest "$work/AndroidManifest.xml" \
+  --version-code "$version_code" \
+  --version-name "$version" \
+  -o "$work/raw.apk" \
+  "$work/res.zip"
 (cd "$work/apk" && zip -qr "$work/raw.apk" classes*.dex lib)
 "$tools/zipalign" -f -P 16 4 "$work/raw.apk" "$work/aligned.apk"
-preview=${XDG_STATE_HOME:-$HOME/.local/state}/nakopass/preview.jks
-if [[ ! -f $preview ]]; then
-    mkdir -p "$(dirname "$preview")"
-    (umask 077; keytool -genkeypair -keystore "$work/preview.jks" -alias preview -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=nakopass local preview' -storepass android -keypass android)
-    mv -n "$work/preview.jks" "$preview"
+
+if [[ -n ${NAKOPASS_ANDROID_KEYSTORE:-} && -n ${NAKOPASS_ANDROID_KEYSTORE_PASSWORD:-} ]]; then
+  keystore="$work/release.jks"
+  printf '%s' "$NAKOPASS_ANDROID_KEYSTORE" | base64 -d > "$keystore"
+  chmod 600 "$keystore"
+  export NAKOPASS_ANDROID_KEY_PASSWORD="${NAKOPASS_ANDROID_KEY_PASSWORD:-$NAKOPASS_ANDROID_KEYSTORE_PASSWORD}"
+  key_alias="${NAKOPASS_ANDROID_KEY_ALIAS:-nakopass}"
+  "$tools/apksigner" sign \
+    --ks "$keystore" \
+    --ks-key-alias "$key_alias" \
+    --ks-pass env:NAKOPASS_ANDROID_KEYSTORE_PASSWORD \
+    --key-pass env:NAKOPASS_ANDROID_KEY_PASSWORD \
+    --out "$out" \
+    "$work/aligned.apk"
+else
+  preview=${XDG_STATE_HOME:-$HOME/.local/state}/nakopass/preview.jks
+  if [[ ! -f $preview ]]; then
+      mkdir -p "$(dirname "$preview")"
+      (umask 077; keytool -genkeypair -keystore "$work/preview.jks" -alias preview -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=nakopass local preview' -storepass android -keypass android)
+      mv -n "$work/preview.jks" "$preview"
+  fi
+  "$tools/apksigner" sign --ks "$preview" --ks-pass pass:android --out "$out" "$work/aligned.apk"
 fi
-"$tools/apksigner" sign --ks "$preview" --ks-pass pass:android --out "$out" "$work/aligned.apk"
 "$tools/apksigner" verify "$out"

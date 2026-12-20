@@ -14,7 +14,9 @@ Connect the trusted Portal origin and sign in to Portal as owner. Search matches
 
 Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emulator) with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script compiles `clients/` for Android, verifies `JNI_OnLoad`, and writes a locally signed preview APK to `dist/nakopass-<abi>.apk`.
 
-The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
+To build a release-signed APK and publish an auto-update to GitHub Releases (`android-latest`), run `scripts/release-android.sh` (pass `--dry-run` to build and verify signing locally). It pulls the dedicated Android keystore (`NAKOPASS_ANDROID_KEYSTORE`, `NAKOPASS_ANDROID_KEYSTORE_PASSWORD`) and minisign updater key (`NAKOPASS_UPDATER_KEY`, `NAKOPASS_UPDATER_KEY_PASSWORD`) from the Nako vault, verifies the minisign signature against `clients/pubkey.txt`, uploads the versioned APK, and atomically updates `latest.json`.
+
+The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Update** button in the header that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
 
 ## Development
 

@@ -1,6 +1,6 @@
 # nakopass
 
-An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. No form autofill, password generation, editing, or OS passkey provider is enabled yet.
+An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. No browser autofill, password generation, editing, or OS passkey provider is enabled yet.
 
 ## Chrome
 
@@ -15,6 +15,10 @@ Connect the trusted Portal origin and sign in to Portal as owner. Search matches
 Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emulator) with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script compiles `clients/` for Android, verifies `JNI_OnLoad`, and writes a locally signed preview APK to `dist/nakopass-<abi>.apk`.
 
 To build a release-signed APK and publish an auto-update to GitHub Releases (`android-latest`), run `scripts/release-android.sh` (pass `--dry-run` to build and verify signing locally). It pulls the dedicated Android keystore (`NAKOPASS_ANDROID_KEYSTORE`, `NAKOPASS_ANDROID_KEYSTORE_PASSWORD`) and minisign updater key (`NAKOPASS_UPDATER_KEY`, `NAKOPASS_UPDATER_KEY_PASSWORD`) from the Nako vault, verifies the minisign signature against `clients/pubkey.txt`, uploads the versioned APK, and atomically updates `latest.json`.
+
+Choose **Sign in with Nako** (or set your trusted HTTPS Portal under **Advanced**). Select nakopass in Android settings, return to the app, and select **Demo login** to test with sample data. Skip setup or reopen **Autofill** in the vault at any time.
+
+Android autofill only offers logins with a saved `androidapp://` URI naming that exact app package. A website URL alone never matches a native app. Check the package before trusting it on first use. That choice pins its signing identity on this device. Select a matching login to fill; web forms, unlinked apps and ambiguous fields are not supported. The service does not save entered passwords.
 
 The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Update** button in the header that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
 

@@ -17,6 +17,9 @@ mod platform;
 #[path = "android.rs"]
 mod platform;
 
+#[cfg(target_os = "android")]
+mod welcome;
+
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
@@ -161,6 +164,8 @@ struct State {
     busy: bool,
     error: String,
     update_ready: Option<String>,
+    #[cfg(target_os = "android")]
+    advanced: bool,
 }
 
 impl State {
@@ -183,6 +188,8 @@ impl State {
             busy: false,
             error: String::new(),
             update_ready: None,
+            #[cfg(target_os = "android")]
+            advanced: false,
         }
     }
     fn run(&mut self, action: Action) {
@@ -214,6 +221,15 @@ impl State {
                 self.label = TextEdit::new(&vault.label);
                 self.clear_secret();
                 self.page = Page::List;
+                #[cfg(target_os = "android")]
+                if vault.connected && !self.vault.connected {
+                    self.advanced = false;
+                    platform::setup(self, "auto");
+                }
+                #[cfg(target_os = "android")]
+                if vault.origin.is_empty() && !self.vault.origin.is_empty() {
+                    self.origin = TextEdit::new("https://portal.nako.bot");
+                }
                 self.vault = vault;
             }
             Ok(Reply::Secret { secret }) => {
@@ -729,6 +745,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 })
                 .build(k),
         );
+        #[cfg(target_os = "android")]
+        {
+            header = header.child(action(k, "Autofill", Style::Neutral, |s| {
+                platform::setup(s, "manual");
+            }));
+        }
         if v.site.is_some() {
             header = header.child(
                 Button::new("New")
@@ -747,6 +769,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(k.c.danger.fg)
                 .wrap(),
         );
+    }
+    #[cfg(target_os = "android")]
+    if v.origin.is_empty() && !s.busy {
+        return rune_kit::root(page.child(welcome::view(s, k)), vec![]);
     }
     let content = if s.busy && !matches!(s.page, Page::Login(_)) {
         muted(k, "Connecting to portal…")

@@ -1,6 +1,5 @@
 package bot.nako.pass
 
-import android.app.Activity
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
@@ -18,8 +17,12 @@ private val updateUri = Uri.parse("content://bot.nako.pass.update/update.apk")
 
 /** Only a tap on Update writes the request. Staging a download never opens the installer. */
 @Suppress("DEPRECATION")
-class AppUpdate(private val activity: Activity) : FileObserver(activity.cacheDir.path, CLOSE_WRITE) {
+class AppUpdate(private val activity: PassActivity) : FileObserver(activity.cacheDir.path, CLOSE_WRITE) {
     override fun onEvent(event: Int, path: String?) {
+        if (path == "setup.request") {
+            activity.runOnUiThread { activity.showSetupIfReady() }
+            return
+        }
         if (path != "install.request") return
         val request = File(activity.cacheDir, path)
         val version = runCatching { request.readText() }.getOrNull()?.trim() ?: return

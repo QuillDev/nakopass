@@ -3,8 +3,17 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
+    type Manifest;
+    #[wasm_bindgen(method, getter)]
+    fn version(this: &Manifest) -> String;
+    #[wasm_bindgen(js_namespace = ["chrome", "runtime"], js_name = getManifest)]
+    fn manifest() -> Manifest;
     #[wasm_bindgen(catch, js_name = nakopassCommand)]
     async fn command(action: &str, value: &str) -> Result<JsValue, JsValue>;
+}
+
+pub(super) fn version() -> String {
+    manifest().version()
 }
 
 pub(super) fn request(handle: AppHandle<State>, action: Action) {

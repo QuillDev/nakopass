@@ -5,6 +5,25 @@
   if (globalThis[LOADED]) return;
   globalThis[LOADED] = true;
 
+  // Only a short, fixed explanation lives in this document. Never display site-provided text.
+  const reasons = new Map([
+    ["activation", "The page was inactive or the click expired."],
+    ["policy", "The page blocks passkey creation."],
+    ["external", "The site requested an external authenticator."],
+    ["attestation", "The site requested device attestation."],
+    ["appid", "The site asked Chrome to check older security keys."],
+    ["extensions", "The site requested an unsupported passkey extension."],
+    ["exclusions", "The site's list of existing keys is unsupported."],
+    ["request", "The site or account didn't match a supported request."],
+    ["portal", "Check your Portal connection and active tab."],
+    ["verification", "Portal verification was unavailable."],
+    ["popup", "Chrome couldn't open the nakopass popup."],
+  ]);
+  let handoff;
+  window.addEventListener("nakopass:handoff", ({ detail }) => {
+    handoff = reasons.get(detail);
+  });
+
   // The site can request a prompt, but only the extension popup can approve one.
   let pending;
   window.addEventListener("nakopass:create", (event) => {
@@ -26,12 +45,14 @@
     forward({ id: request.id, publicKey: request.publicKey }, reply);
   });
   function forward(request, reply) {
+    handoff = null;
     const port = chrome.runtime.connect({ name: "registration" });
     pending = { id: request.id, port };
     port.onMessage.addListener((result) => {
+      if (result.native) handoff = reasons.get(result.reason);
       pending = null;
       port.disconnect();
-      reply(result);
+      reply(result.native ? { native: true } : result);
     });
     port.onDisconnect.addListener(() => {
       pending = null;
@@ -64,7 +85,10 @@
   }
 
   window.addEventListener("pagehide", teardown);
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg?.type === "passkey_status" && sender.url === chrome.runtime.getURL("popup.html")) {
+      sendResponse({ handoff });
+    }
     if (msg?.type === "nako_check_arm") sendResponse(activeChannel === msg.channel);
     if (msg && msg.type === "nako_disarm") teardown();
   });

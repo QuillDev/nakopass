@@ -77,8 +77,13 @@ async function snapshot() {
   const recent = state.notice ?? state.lastResult;
   const connected = portal.status === "connected";
   const signIn = portal.status === "signed_out" || portal.status === "not_owner";
-  const message = connected ? (recent && Date.now() - recent.at < 300000 ? recent.message : "")
+  let message = connected ? (recent && Date.now() - recent.at < 300000 ? recent.message : "")
     : portal.message || (signIn ? "Sign in to Nako Portal in this browser." : "Connect to Nako Portal.");
+  if (connected && state.tabAllowed && tabId !== null) {
+    const status = await chrome.tabs.sendMessage(tabId, { type: "passkey_status" }, { frameId: 0 }).catch(() => null);
+    if (!status) message = "nakopass isn't running on this page. Check site access and reload the tab.";
+    else if (status.handoff) message = `Sent to Chrome. ${status.handoff}`;
+  }
   let pending = null;
   if (armed) {
     pending = `Choose “Sign in with a passkey” on this page for ${armed.passkeyAccount || armed.passkeyLabel}.`;

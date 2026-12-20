@@ -166,6 +166,27 @@
     };
   }
 
+  // Chrome's JSON parsers add false defaults even for an empty extensions object.
+  function unsupportedExtensions(extensions, creating) {
+    return Object.entries(extensions || {}).some(([key, value]) => {
+      if (key === "credProps") return !creating && value !== false;
+      return key !== "enforceCredentialProtectionPolicy" || value !== false;
+    });
+  }
+
+  function browserReason(pk) {
+    if (!document.hasFocus() || !navigator.userActivation.isActive || document.hidden) return "activation";
+    if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
+    if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
+    if (pk.attestation && pk.attestation !== "none") return "attestation";
+    if (pk.extensions?.appidExclude) return "appid";
+    if (unsupportedExtensions(pk.extensions, true)) return "extensions";
+    if (pk.excludeCredentials?.length > 128 ||
+        pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024)) {
+      return "exclusions";
+    }
+  }
+
   // Only registration is automatic. Leave sign-in and other credential types alone.
   function offerRegistration() {
     if (window.top !== window || !isSecureContext || location.protocol !== "https:" || !navigator.credentials) return;
@@ -174,13 +195,12 @@
     let busy = false;
     async function create(options) {
       const pk = options?.publicKey;
-      const selection = pk?.authenticatorSelection;
-      if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent" ||
-          !document.hasFocus() || !navigator.userActivation.isActive || document.hidden ||
-          document.featurePolicy?.allowsFeature("publickey-credentials-create") === false ||
-          selection?.authenticatorAttachment === "cross-platform" || pk.excludeCredentials?.length > 128 ||
-          pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024) ||
-          (pk.attestation && pk.attestation !== "none") || Object.keys(pk.extensions || {}).some(k => k !== "credProps")) {
+      if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent") {
+        return nativeCreate(options);
+      }
+      const reason = browserReason(pk);
+      if (reason) {
+        window.dispatchEvent(new CustomEvent("nakopass:handoff", { detail: reason }));
         return nativeCreate(options);
       }
       if (busy) throw new DOMException("Passkey request already open", "NotAllowedError");
@@ -316,7 +336,7 @@
       }
       if (pk.userVerification === "required" && (window.top !== window || document.hidden || !document.hasFocus() ||
           document.featurePolicy?.allowsFeature("publickey-credentials-get") === false || options.mediation === "silent" ||
-          Object.keys(pk.extensions || {}).length)) {
+          unsupportedExtensions(pk.extensions, false))) {
         handOffToBrowser();
         return credentials.get(options);
       }

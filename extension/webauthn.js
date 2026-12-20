@@ -142,7 +142,7 @@ export function validateCreateRequest({ origin, hostname, publicKey }) {
   return { origin: allowed.url.origin, rpId, challengeBytes, userIdBytes };
 }
 
-async function buildAttestationBytes(rpId, credentialId, jwk) {
+async function buildAttestationBytes(rpId, credentialId, jwk, verified) {
   const x = pad32(fromBase64Url(jwk.x));
   const y = pad32(fromBase64Url(jwk.y));
 
@@ -156,7 +156,7 @@ async function buildAttestationBytes(rpId, credentialId, jwk) {
   ]);
 
   const rpIdHash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rpId)));
-  const flags = 0x59; // UP | BE | BS | AT. A click establishes presence, not verification.
+  const flags = 0x59 | (verified ? 0x04 : 0); // UP | BE | BS | AT, plus UV only after Portal verification.
   const credIdLen = new Uint8Array([(credentialId.length >> 8) & 0xff, credentialId.length & 0xff]);
   const parts = [rpIdHash, new Uint8Array([flags]), new Uint8Array(4), new Uint8Array(16), credIdLen, credentialId, coseKey];
 
@@ -178,10 +178,9 @@ async function buildAttestationBytes(rpId, credentialId, jwk) {
 
 /**
  * Generates an exportable ES256 (P-256) WebAuthn passkey in the extension service worker.
- * Returns `vaultPayload` (for POST /api/agent-passkeys) and `publicResponse` (safe to return
- * to the page to resolve navigator.credentials.create; never includes the private key).
+ * Build the public attestation only after Portal accepts the requested operation.
  */
-export async function createPasskeyCredential({ origin, hostname, publicKey, crossOrigin, label }) {
+export async function createPasskeyCredential({ origin, hostname, publicKey, crossOrigin, label, credentialId }) {
   const req = validateCreateRequest({ origin, hostname, publicKey });
   const keyPair = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -194,8 +193,6 @@ export async function createPasskeyCredential({ origin, hostname, publicKey, cro
     crypto.subtle.exportKey("jwk", keyPair.publicKey),
   ]);
 
-  const credentialId = crypto.getRandomValues(new Uint8Array(32));
-  const { authData, attestationObject } = await buildAttestationBytes(req.rpId, credentialId, jwk);
   const clientDataJSON = new TextEncoder().encode(JSON.stringify({
     type: "webauthn.create",
     challenge: toBase64Url(req.challengeBytes),
@@ -226,19 +223,21 @@ export async function createPasskeyCredential({ origin, hostname, publicKey, cro
     ...(userDisplayName ? { user_display_name: userDisplayName } : {}),
   };
 
-  const clientExtensionResults = publicKey?.extensions?.credProps ? { credProps: { rk: isResidentCredential } } : {};
-  const publicResponse = {
-    id: toBase64Url(credentialId),
-    rawId: toBase64Url(credentialId),
-    authenticatorAttachment: attachment,
-    clientDataJSON: toBase64Url(clientDataJSON),
-    attestationObject: toBase64Url(attestationObject),
-    authenticatorData: toBase64Url(authData),
-    publicKey: toBase64Url(spkiBuf),
-    publicKeyAlgorithm: -7,
-    transports,
-    clientExtensionResults,
-  };
-
-  return { vaultPayload, publicResponse };
+  async function attest(verified) {
+    const { authData, attestationObject } = await buildAttestationBytes(req.rpId, credentialId, jwk, verified);
+    const clientExtensionResults = publicKey?.extensions?.credProps ? { credProps: { rk: isResidentCredential } } : {};
+    return {
+      id: toBase64Url(credentialId),
+      rawId: toBase64Url(credentialId),
+      authenticatorAttachment: attachment,
+      clientDataJSON: toBase64Url(clientDataJSON),
+      attestationObject: toBase64Url(attestationObject),
+      authenticatorData: toBase64Url(authData),
+      publicKey: toBase64Url(spkiBuf),
+      publicKeyAlgorithm: -7,
+      transports,
+      clientExtensionResults,
+    };
+  }
+  return { vaultPayload, attest };
 }

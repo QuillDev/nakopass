@@ -6,7 +6,7 @@
   globalThis[LOADED] = true;
 
   // The site can request a prompt, but only the extension popup can approve one.
-  let registration;
+  let pending;
   window.addEventListener("nakopass:create", (event) => {
     if (!chrome.runtime?.id || !event.cancelable || !navigator.userActivation.isActive ||
         document.hidden || !document.hasFocus()) return;
@@ -22,28 +22,31 @@
     function reply(result) {
       window.dispatchEvent(new CustomEvent(`nakopass:result:${request.id}`, { detail: JSON.stringify(result) }));
     }
-    if (registration) return reply({});
+    if (pending) return reply({});
+    forward({ id: request.id, publicKey: request.publicKey }, reply);
+  });
+  function forward(request, reply) {
     const port = chrome.runtime.connect({ name: "registration" });
-    registration = { id: request.id, port };
+    pending = { id: request.id, port };
     port.onMessage.addListener((result) => {
-      registration = null;
+      pending = null;
       port.disconnect();
       reply(result);
     });
     port.onDisconnect.addListener(() => {
-      registration = null;
+      pending = null;
       reply({});
     });
     port.postMessage(request);
-  });
-  function cancelRegistration() {
-    registration?.port.disconnect();
-    registration = null;
+  }
+  function cancelPrompt() {
+    pending?.port.disconnect();
+    pending = null;
   }
   window.addEventListener("nakopass:abort", (event) => {
-    if (registration?.id === event.detail) cancelRegistration();
+    if (pending?.id === event.detail) cancelPrompt();
   });
-  window.addEventListener("pagehide", cancelRegistration);
+  window.addEventListener("pagehide", cancelPrompt);
 
   let activeChannel = null;
   let onReq = null;
@@ -85,6 +88,15 @@
       if (payload.action !== "get") return;
       // Consume the one-shot listener before the worker starts asynchronous vault work.
       window.removeEventListener(`${channel}:req`, onReq);
+      if (payload.publicKey?.userVerification === "required") {
+        const reply = (result) => {
+          window.dispatchEvent(new CustomEvent(`${channel}:res`, { detail: JSON.stringify({ reqId, ...result }) }));
+          if (activeChannel === channel) teardown();
+        };
+        if (pending) return reply({});
+        forward({ id: reqId, publicKey: payload.publicKey, channel }, reply);
+        return;
+      }
       chrome.runtime.sendMessage(
         {
           type: "webauthn_get",

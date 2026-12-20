@@ -36,14 +36,17 @@
     return bytes.buffer;
   }
 
-  function buildAttestationCredential(pub) {
+  function buildAttestationCredential(pub, checkedAppId) {
     const rawIdBuf = b64UrlToBuf(pub.rawId);
     const clientDataBuf = b64UrlToBuf(pub.clientDataJSON);
     const attestationBuf = b64UrlToBuf(pub.attestationObject);
     const authDataBuf = b64UrlToBuf(pub.authenticatorData);
     const spkiBuf = b64UrlToBuf(pub.publicKey);
     const transports = Array.isArray(pub.transports) ? pub.transports.slice() : ["internal"];
-    const extResults = pub.clientExtensionResults || {};
+    // nakopass only stores RP-scoped WebAuthn keys, not U2F handles. The worker
+    // checks every excluded ID against this vault before returning a credential.
+    const extResults = { ...pub.clientExtensionResults };
+    if (checkedAppId) extResults.appidExclude = true;
 
     const response = Object.create(AuthenticatorAttestationResponse.prototype);
     Object.defineProperties(response, {
@@ -84,7 +87,9 @@
     return cred;
   }
 
-  function buildAssertionCredential(pub) {
+  function buildAssertionCredential(pub, requestedAppId) {
+    // A selected vault passkey always signs for the RP ID, never the legacy AppID.
+    const extResults = requestedAppId ? { appid: false } : {};
     const rawIdBuf = b64UrlToBuf(pub.rawId);
     const clientDataBuf = b64UrlToBuf(pub.clientDataJSON);
     const authDataBuf = b64UrlToBuf(pub.authenticatorData);
@@ -111,7 +116,7 @@
       type: "public-key",
       authenticatorAttachment: pub.authenticatorAttachment || "platform",
       response: jsonResponse,
-      clientExtensionResults: {},
+      clientExtensionResults: extResults,
     };
 
     const cred = Object.create(PublicKeyCredential.prototype);
@@ -121,7 +126,7 @@
       type: { value: "public-key", enumerable: true },
       authenticatorAttachment: { value: pub.authenticatorAttachment || "platform", enumerable: true },
       response: { value: response, enumerable: true },
-      getClientExtensionResults: { value: () => ({}) },
+      getClientExtensionResults: { value: () => ({ ...extResults }) },
       toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)) },
     });
     return cred;
@@ -166,12 +171,24 @@
     };
   }
 
+  // Only handle AppIDs on the caller's own HTTPS origin. Leave other facets
+  // to Chrome. Never fetch a facet list or use an AppID as a vault lookup key.
+  function localAppId(value) {
+    if (typeof value !== "string") return false;
+    const url = URL.parse(value);
+    return url?.protocol === "https:" && !url.username && !url.password && url.origin === location.origin;
+  }
+
   // Chrome's JSON parsers add false defaults even for an empty extensions object.
-  function unsupportedExtensions(extensions, creating) {
-    return Object.entries(extensions || {}).some(([key, value]) => {
-      if (key === "credProps") return !creating && value !== false;
-      return key !== "enforceCredentialProtectionPolicy" || value !== false;
-    });
+  function extensionReason(extensions, creating) {
+    const legacy = creating ? "appidExclude" : "appid";
+    if (extensions?.[legacy] !== undefined && !localAppId(extensions[legacy])) return "appid";
+    for (const [key, value] of Object.entries(extensions || {})) {
+      if (key === legacy) continue;
+      if (key === "credProps" && (creating || value === false)) continue;
+      if (key === "enforceCredentialProtectionPolicy" && value === false) continue;
+      return "extensions";
+    }
   }
 
   function browserReason(pk) {
@@ -179,12 +196,11 @@
     if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
     if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
     if (pk.attestation && pk.attestation !== "none") return "attestation";
-    if (pk.extensions?.appidExclude) return "appid";
-    if (unsupportedExtensions(pk.extensions, true)) return "extensions";
     if (pk.excludeCredentials?.length > 128 ||
         pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024)) {
       return "exclusions";
     }
+    return extensionReason(pk.extensions, true);
   }
 
   // Only registration is automatic. Leave sign-in and other credential types alone.
@@ -204,6 +220,7 @@
         return nativeCreate(options);
       }
       if (busy) throw new DOMException("Passkey request already open", "NotAllowedError");
+      const checkedAppId = !!pk.extensions?.appidExclude;
       const publicKey = serializeCreatePublicKey(pk);
       const id = crypto.randomUUID();
       const signal = options.signal;
@@ -242,7 +259,7 @@
         if (result.native) return nativeCreate(options);
         if (result.duplicate) throw new DOMException("Passkey already saved", "InvalidStateError");
         if (!result.publicResponse) throw new DOMException("Passkey not saved", "NotAllowedError");
-        return buildAttestationCredential(result.publicResponse);
+        return buildAttestationCredential(result.publicResponse, checkedAppId);
       } finally {
         busy = false;
       }
@@ -334,13 +351,16 @@
       if (activeChannel !== channel || !restoreHandler || !pk || options.mediation === "conditional") {
         return credentials.get(options);
       }
-      if (pk.userVerification === "required" && (window.top !== window || document.hidden || !document.hasFocus() ||
+      const appId = pk.extensions?.appid;
+      if ((pk.userVerification === "required" || appId !== undefined) && (
+          window.top !== window || document.hidden || !document.hasFocus() ||
           document.featurePolicy?.allowsFeature("publickey-credentials-get") === false || options.mediation === "silent" ||
-          unsupportedExtensions(pk.extensions, false))) {
+          extensionReason(pk.extensions, false))) {
         handOffToBrowser();
         return credentials.get(options);
       }
-      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential, () => credentials.get(options));
+      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal,
+        pub => buildAssertionCredential(pub, !!appId), () => credentials.get(options));
     }
     // Leave the installed providers untouched. Only route the chosen action for this page.
     const selected = new Proxy(credentials, {

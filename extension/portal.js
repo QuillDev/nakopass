@@ -36,7 +36,7 @@ export async function checkPortal(portalUrl) {
   }
 }
 
-export async function listPasskeys(portalUrl) {
+export async function listPasskeys(portalUrl, fallback = []) {
   try {
     const res = await fetch(`${portalUrl}/api/agent-passkeys`, {
       method: "GET",
@@ -44,11 +44,11 @@ export async function listPasskeys(portalUrl) {
       redirect: "error",
       cache: "no-store",
     });
-    if (!res.ok) return [];
+    if (!res.ok) return fallback;
     const data = await res.json();
-    return Array.isArray(data) ? data : [];
+    return Array.isArray(data) ? data : fallback;
   } catch {
-    return [];
+    return fallback;
   }
 }
 

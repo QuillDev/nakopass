@@ -120,7 +120,7 @@ function trimField(value, maxLen) {
   return trimmed ? trimmed.slice(0, maxLen) : undefined;
 }
 
-function validateCreateRequest({ origin, hostname, publicKey }) {
+export function validateCreateRequest({ origin, hostname, publicKey }) {
   const allowed = isAllowedPasskeyUrl(origin);
   if (!allowed.ok) throw new Error(allowed.reason);
 

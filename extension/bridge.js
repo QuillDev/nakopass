@@ -1,9 +1,49 @@
-/** ISOLATED-world bridge between the armed MAIN-world WebAuthn hook and the background service worker. */
+/** ISOLATED world: request a registration prompt or relay a selected sign-in. */
 (() => {
   const LOADED = Symbol.for("nako.pk.bridge.loaded");
   const INIT = Symbol.for("nako.pk.bridge.init");
   if (globalThis[LOADED]) return;
   globalThis[LOADED] = true;
+
+  // The site can request a prompt, but only the extension popup can approve one.
+  let registration;
+  window.addEventListener("nakopass:create", (event) => {
+    if (!chrome.runtime?.id || !event.cancelable || !navigator.userActivation.isActive ||
+        document.hidden || !document.hasFocus()) return;
+    let request;
+    try {
+      request = JSON.parse(event.detail);
+    } catch {
+      return;
+    }
+    if (typeof request?.id !== "string" || !request.publicKey ||
+        document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return;
+    event.preventDefault();
+    function reply(result) {
+      window.dispatchEvent(new CustomEvent(`nakopass:result:${request.id}`, { detail: JSON.stringify(result) }));
+    }
+    if (registration) return reply({});
+    const port = chrome.runtime.connect({ name: "registration" });
+    registration = { id: request.id, port };
+    port.onMessage.addListener((result) => {
+      registration = null;
+      port.disconnect();
+      reply(result);
+    });
+    port.onDisconnect.addListener(() => {
+      registration = null;
+      reply({});
+    });
+    port.postMessage(request);
+  });
+  function cancelRegistration() {
+    registration?.port.disconnect();
+    registration = null;
+  }
+  window.addEventListener("nakopass:abort", (event) => {
+    if (registration?.id === event.detail) cancelRegistration();
+  });
+  window.addEventListener("pagehide", cancelRegistration);
 
   let activeChannel = null;
   let onReq = null;
@@ -26,7 +66,7 @@
     if (msg && msg.type === "nako_disarm") teardown();
   });
 
-  globalThis[INIT] = (channel, mode = "create") => {
+  globalThis[INIT] = (channel) => {
     teardown();
     activeChannel = channel;
     onReq = (event) => {
@@ -38,22 +78,16 @@
       }
       if (payload.action === "native") {
         teardown();
-        void chrome.runtime.sendMessage({ type: "webauthn_native", channel, mode });
+        void chrome.runtime.sendMessage({ type: "webauthn_native", channel });
         return;
       }
       const reqId = payload.reqId;
-      const action = payload.action === "get" ? "get" : "create";
-      if ((mode === "create" && action !== "create") || (mode === "assert" && action !== "get")) {
-        window.dispatchEvent(new CustomEvent(`${channel}:res`, {
-          detail: JSON.stringify({ reqId, ok: false, error: "nakopass mode mismatch" }),
-        }));
-        return;
-      }
+      if (payload.action !== "get") return;
       // Consume the one-shot listener before the worker starts asynchronous vault work.
       window.removeEventListener(`${channel}:req`, onReq);
       chrome.runtime.sendMessage(
         {
-          type: action === "get" ? "webauthn_get" : "webauthn_create",
+          type: "webauthn_get",
           channel,
           publicKey: payload.publicKey,
           crossOrigin: Boolean(payload.crossOrigin),

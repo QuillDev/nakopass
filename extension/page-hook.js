@@ -1,4 +1,4 @@
-/** MAIN-world click-to-arm WebAuthn hook for create & get. Completely passive whenever disarmed. */
+/** MAIN world: suggest saving a new passkey; sign in only after explicit selection. */
 (() => {
   const LOADED = Symbol.for("nako.pk.hook.loaded");
   const INIT = Symbol.for("nako.pk.hook.init");
@@ -165,6 +165,69 @@
     };
   }
 
+  // Only registration is automatic. Leave sign-in and other credential types alone.
+  function offerRegistration() {
+    if (window.top !== window || !isSecureContext || location.protocol !== "https:" || !navigator.credentials) return;
+    const credentials = navigator.credentials;
+    const nativeCreate = credentials.create.bind(credentials);
+    let busy = false;
+    async function create(options) {
+      const pk = options?.publicKey;
+      const selection = pk?.authenticatorSelection;
+      if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent" ||
+          !document.hasFocus() || !navigator.userActivation.isActive || document.hidden ||
+          document.featurePolicy?.allowsFeature("publickey-credentials-create") === false ||
+          selection?.userVerification === "required" || selection?.authenticatorAttachment === "cross-platform" ||
+          (pk.attestation && pk.attestation !== "none") || Object.keys(pk.extensions || {}).some(k => k !== "credProps")) {
+        return nativeCreate(options);
+      }
+      if (busy) throw new DOMException("Passkey request already open", "NotAllowedError");
+      const publicKey = serializeCreatePublicKey(pk);
+      const id = crypto.randomUUID();
+      const signal = options.signal;
+      const timeout = Math.min(pk.timeout || 60000, 120000);
+      busy = true;
+      try {
+        const result = await new Promise((resolve, reject) => {
+          function done() {
+            clearTimeout(timer);
+            window.removeEventListener(`nakopass:result:${id}`, receive);
+            signal?.removeEventListener("abort", abort);
+            window.removeEventListener("pagehide", abort);
+          }
+          function abort() {
+            done();
+            window.dispatchEvent(new CustomEvent("nakopass:abort", { detail: id }));
+            reject(new DOMException("Passkey request ended", "AbortError"));
+          }
+          function receive(event) {
+            const response = JSON.parse(event.detail);
+            done();
+            resolve(response);
+          }
+          const timer = setTimeout(abort, timeout);
+          window.addEventListener(`nakopass:result:${id}`, receive);
+          signal?.addEventListener("abort", abort, { once: true });
+          window.addEventListener("pagehide", abort, { once: true });
+          const request = new CustomEvent("nakopass:create", {
+            cancelable: true, detail: JSON.stringify({ id, publicKey, excluded: Boolean(pk.excludeCredentials?.length) }),
+          });
+          if (window.dispatchEvent(request)) {
+            done();
+            resolve({ native: true });
+          }
+        });
+        if (result.native) return nativeCreate(options);
+        if (!result.publicResponse) throw new DOMException("Passkey not saved", "NotAllowedError");
+        return buildAttestationCredential(result.publicResponse);
+      } finally {
+        busy = false;
+      }
+    }
+    Object.defineProperty(credentials, "create", { value: create, configurable: true, writable: true });
+  }
+  offerRegistration();
+
   function serializeGetPublicKey(pk) {
     return {
       challenge: bufToB64Url(pk.challenge),
@@ -230,32 +293,27 @@
     window.dispatchEvent(new CustomEvent(`${channel}:req`, { detail: JSON.stringify({ action: "native" }) }));
   }
 
-  globalThis[INIT] = (channel, mode = "create") => {
+  globalThis[INIT] = (channel) => {
     disarmLocal();
     const credentials = navigator.credentials;
-    const create = mode === "create";
-    const method = create ? "create" : "get";
     const previous = Object.getOwnPropertyDescriptor(navigator, "credentials");
     if (previous && !previous.configurable) return false;
 
     function handlePasskey(options) {
       const pk = options?.publicKey;
       if (activeChannel !== channel || !restoreHandler || !pk || options.mediation === "conditional") {
-        return credentials[method](options);
+        return credentials.get(options);
       }
-      const verification = create ? pk.authenticatorSelection?.userVerification : pk.userVerification;
-      if (verification === "required") {
+      if (pk.userVerification === "required") {
         handOffToBrowser();
-        return credentials[method](options);
+        return credentials.get(options);
       }
-      return create
-        ? dispatchBridgeRequest("create", serializeCreatePublicKey(pk), options.signal, buildAttestationCredential)
-        : dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential);
+      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential);
     }
     // Leave the installed providers untouched. Only route the chosen action for this page.
     const selected = new Proxy(credentials, {
       get(target, key) {
-        if (key === method) return handlePasskey;
+        if (key === "get") return handlePasskey;
         const value = Reflect.get(target, key, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -267,7 +325,7 @@
     };
     try {
       Object.defineProperty(navigator, "credentials", { configurable: true, value: selected });
-      if (navigator.credentials[method] !== handlePasskey) throw new Error("Provider unavailable");
+      if (navigator.credentials.get !== handlePasskey) throw new Error("Provider unavailable");
     } catch {
       disarmLocal();
       return false;

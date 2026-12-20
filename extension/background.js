@@ -15,35 +15,44 @@ import {
 
 const LOGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-function extractHost(raw) {
-  const clean = String(raw || "").trim().toLowerCase();
-  if (!clean || clean.startsWith("androidapp://")) return null;
-  try {
-    const parsed = new URL(clean.includes("://") ? clean : `https://${clean}`);
-    return parsed.hostname.toLowerCase() || null;
-  } catch {
-    return null;
-  }
+function loginOrigin(raw) {
+  if (typeof raw !== "string" || !/^https:\/\/[^/\\]/i.test(raw)) return null;
+  const url = URL.parse(raw);
+  return url?.protocol === "https:" && !url.username && !url.password ? url.origin : null;
 }
 
-function baseDomain(host) {
-  const parts = host.replace(/^www\./, "").split(".").filter(Boolean);
-  if (parts.length <= 2) return parts.join(".");
-  const tail = parts.slice(-2).join(".");
-  if (/^(?:co|com|org|net|gov|edu)\.[a-z]{2}$/.test(tail) && parts.length >= 3) {
-    return parts.slice(-3).join(".");
-  }
-  return tail;
+function matchingLogins(logins, origin) {
+  if (!origin) return [];
+  return logins.filter((login) => Array.isArray(login.uris) &&
+    login.uris.some((uri) => loginOrigin(uri) === origin));
 }
 
-function loginMatchesHost(uris, tabHost) {
-  if (!tabHost || !Array.isArray(uris)) return false;
-  const tabBase = baseDomain(tabHost);
-  return uris.some((raw) => {
-    const host = extractHost(raw);
-    if (!host) return false;
-    return host === tabHost || tabHost.endsWith(`.${host}`) || host.endsWith(`.${tabHost}`) || baseDomain(host) === tabBase;
-  });
+// A reply travels back to the requesting document, never to a tab that might have navigated.
+async function autofill(msg, sender) {
+  const origin = loginOrigin(sender.url);
+  if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return null;
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return null;
+  const { portalUrl } = conn;
+  const matches = async () => matchingLogins(await listLogins(portalUrl), origin);
+  const logins = await matches();
+  if (msg.type === "fill_choices") {
+    return { portalUrl, logins: logins.map(({ id, username, label, has_password, has_totp }) =>
+      ({ id, username, label, has_password, has_totp })) };
+  }
+  if (msg.portalUrl !== portalUrl || typeof msg.id !== "string" || !LOGIN_ID_RE.test(msg.id)) return null;
+  const login = logins.find((item) => item.id === msg.id);
+  if (!login) return null;
+  if (msg.kind === "username") return { username: login.username };
+  const otp = msg.kind === "otp";
+  if (otp ? !login.has_totp : msg.kind !== "login" || !login.has_password) return null;
+  const result = await (otp ? getLoginTotp : revealLogin)(portalUrl, login.id);
+  if (!result.ok || !result.data) return null;
+  const current = (await matches()).find((item) => item.id === login.id);
+  if (!current || current.updated_at !== login.updated_at || (await readLocal()).portalUrl !== portalUrl) return null;
+  if (otp) return { code: result.data.code };
+  if (result.data.id !== login.id || result.data.username !== login.username) return null;
+  return { username: login.username, password: result.data.password };
 }
 
 const ARM_TTL_MS = 3 * 60 * 1000;
@@ -415,6 +424,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "fill_choices" || msg.type === "fill_choice") {
+    autofill(msg, sender).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+
+  // Never expose general vault commands or search results to page content scripts.
+  if (sender.url !== chrome.runtime.getURL("popup.html") && sender.url !== chrome.runtime.getURL("import.html")) return false;
+
   if (msg.type === "get_state") {
     (async () => {
       const { portalUrl, defaultLabel, lastResult } = await readLocal();
@@ -442,7 +459,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (portal.status === "connected") {
         [allPasskeys, allLogins] = await Promise.all([listPasskeys(portalUrl), listLogins(portalUrl)]);
         sitePasskeys = tabHost ? allPasskeys.filter((p) => rpIdMatchesHost(p.rp_id, tabHost)) : allPasskeys;
-        siteLogins = tabHost ? allLogins.filter((l) => loginMatchesHost(l.uris, tabHost)) : allLogins;
+        siteLogins = matchingLogins(allLogins, loginOrigin(tabUrl));
       }
 
       const key = `notice:${tabId}`;
@@ -459,7 +476,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         armed,
         tabAllowed: allowed.ok,
         tabReason: allowed.ok ? null : allowed.reason,
-        tabHost,
+        tabHost: allowed.ok ? allowed.url.host : null,
         portal,
         sitePasskeys,
         allPasskeys,

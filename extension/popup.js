@@ -3,7 +3,13 @@ import { normalizePortalOrigin } from "./webauthn.js";
 
 // Bind every action to the tab that opened this popup, even after an async permission prompt.
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-const target = { tabId: tab?.id ?? null, tabUrl: tab?.url ?? "" };
+const tabId = tab?.id ?? null;
+// Programmatically opened popups may not have activeTab. Ask only the top document.
+const page = tabId === null ? null : await chrome.tabs.sendMessage(tabId,
+  { type: "fill_document" }, { frameId: 0 }).catch(() => null);
+const target = { tabId, tabUrl: tab?.url || page?.origin || "" };
+const origin = URL.parse(target.tabUrl)?.origin;
+const documentKey = page?.origin === origin && page?.documentKey;
 
 async function send(message) {
   const result = await chrome.runtime.sendMessage({ ...target, ...message });
@@ -11,9 +17,12 @@ async function send(message) {
   return result;
 }
 
+let connectedPortal;
+
 async function snapshot() {
   const state = await chrome.runtime.sendMessage({ type: "get_state", ...target });
   const { portal, armed, allPasskeys, sitePasskeys, allLogins = [], siteLogins = [] } = state;
+  connectedPortal = state.portalUrl;
   const localKeys = new Set(sitePasskeys.map((p) => p.name));
   const localLogins = new Set(siteLogins.map((l) => l.id));
   const recent = state.notice ?? state.lastResult;
@@ -56,6 +65,14 @@ async function command(action, value) {
         throw new Error("Allow access to your portal to connect.");
       }
       await send({ type: "set_portal", url: url.origin });
+      break;
+    }
+    case "fill_login": {
+      const filled = documentKey && await chrome.tabs.sendMessage(target.tabId, {
+        type: "popup_fill", id: value, origin, documentKey, portalUrl: connectedPortal,
+      }, { frameId: 0 }).catch(() => false);
+      if (!filled) throw new Error("Focus a matching sign-in field and try again. Reload the page if you just updated.");
+      window.close();
       break;
     }
     case "login": await chrome.tabs.create({ url: value }); break;

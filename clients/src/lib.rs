@@ -144,6 +144,8 @@ enum Action {
     Cancel,
     Login(String),
     RevealLogin(String),
+    #[cfg(target_arch = "wasm32")]
+    FillLogin(String),
     Totp(String),
     RemoveLogin(String),
     OpenImport,
@@ -459,11 +461,19 @@ fn list(s: &State, k: &Kit) -> El {
             .gap(9.)
             .center_y()
             .child(icon(glyph, 18.).color(k.c.icon_muted))
-            .child(login_details(k, l, global))
-            .child(action(k, "Open", Style::Neutral, move |s| {
-                s.open_login(open_id.clone())
-            }));
-        results = results.child(item);
+            .child(login_details(k, l, global));
+        #[cfg(target_arch = "wasm32")]
+        let item = if l.here {
+            let fill_id = id.clone();
+            item.child(action(k, "Fill", Style::Neutral, move |s| {
+                s.run(Action::FillLogin(fill_id.clone()))
+            }))
+        } else {
+            item
+        };
+        results = results.child(item.child(action(k, "Open", Style::Neutral, move |s| {
+            s.open_login(open_id.clone())
+        })));
     }
     if empty {
         results = results.child(muted(

@@ -18,7 +18,7 @@ The Android app signs into your HTTPS Nako Portal via browser PKCE loopback hand
 
 ## Development
 
-Use Bun, Rust (`wasm32-unknown-unknown` and Android targets), `wasm-bindgen`, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check`, `bun run package:chrome`, and `bun run package:android`. The Chrome archive in `dist/` contains only the unpacked Chrome client. No local checkout of Portal is needed.
+Use Bun, Rust (`wasm32-unknown-unknown` and Android targets), `wasm-bindgen`, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check`, and `bun run package:all` (or `bun run package:chrome` / `bun run package:android` individually). The Chrome archive in `dist/` contains only the unpacked Chrome client. No local checkout of Portal is needed.
 
 To verify compatibility from the Portal server checkout, set `NAKOPASS_EXTENSION_DIR` to the absolute path of this checkout’s `extension` directory and run `bun test gateway/tests/passkey-extension.test.ts` in an isolated test environment. It uses a temporary Portal, vault and Chrome profiles. Do not use a live account for tests.
 

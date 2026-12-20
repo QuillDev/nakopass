@@ -17,8 +17,16 @@ async function send(message) {
   return result;
 }
 
+async function verifyOwner(options) {
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
+  const assertion = await navigator.credentials.get({ publicKey });
+  const { id, response } = assertion.toJSON();
+  const { clientDataJSON, authenticatorData, signature } = response;
+  return { challenge_id: options.challenge_id, credential: { id, clientDataJSON, authenticatorData, signature } };
+}
+
 // A dedicated extension port keeps the decision out of the site's DOM.
-function confirmRegistration() {
+function confirmPasskey() {
   return new Promise((resolve) => {
     const port = chrome.runtime.connect({ name: "confirmation" });
     const offer = document.querySelector("#offer");
@@ -29,17 +37,27 @@ function confirmRegistration() {
       else window.close();
     });
     port.onMessage.addListener((message) => {
+      if (message.signIn) {
+        offer.querySelector("h1").textContent = "Sign in with passkey?";
+        document.querySelector("#save").textContent = "Sign in";
+      }
       document.querySelector("#host").textContent = message.host;
       document.querySelector("#account").textContent = message.account;
       document.querySelector("#status").remove();
       offer.hidden = false;
       heartbeat = setInterval(() => port.postMessage({}), 20000);
       for (const button of offer.querySelectorAll("button")) {
-        button.addEventListener("click", (event) => {
+        button.addEventListener("click", async (event) => {
           if (!event.isTrusted) return;
           for (const item of offer.querySelectorAll("button")) item.disabled = true;
-          if (button.id === "save") button.textContent = "Saving…";
-          port.postMessage({ choice: button.id });
+          if (button.id !== "save") return port.postMessage({ choice: button.id });
+          try {
+            button.textContent = message.options ? "Verifying…" : "Saving…";
+            const proof = message.options ? await verifyOwner(message.options) : undefined;
+            port.postMessage({ choice: "save", proof });
+          } catch {
+            window.close();
+          }
         });
       }
       resolve(true);
@@ -116,7 +134,7 @@ async function command(action, value) {
   return JSON.stringify({ kind: "vault", vault: await snapshot() });
 }
 
-if (!await confirmRegistration()) {
+if (!await confirmPasskey()) {
   globalThis.nakopassCommand = (action, value) => command(action, value).catch((error) => Promise.reject(error.message));
   try {
     await init();

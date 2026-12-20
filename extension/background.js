@@ -1,6 +1,7 @@
 /** MV3 background service worker for nakopass (passkey registration & browser sign-in). */
-import { createPasskeyCredential, validateCreateRequest, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
+import { fromBase64Url, toBase64, toBase64Url, createPasskeyCredential, validateCreateRequest, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
 import {
+  verificationOptions,
   checkPortal,
   listPasskeys,
   savePasskey,
@@ -214,9 +215,9 @@ async function consumeArm(tabId, channel, expectedMode) {
 }
 
 // Keep requests only for the lifetime of their source document and confirmation popup.
-let registration = null;
+let pendingPrompt = null;
 
-async function canRegister(request) {
+async function canProceed(request) {
   const { portalUrl, tabId, windowId } = request;
   if (!portalUrl) return false;
   const portal = await checkPortal(portalUrl);
@@ -226,67 +227,108 @@ async function canRegister(request) {
     (await readLocal()).portalUrl === portalUrl;
 }
 
-function finishRegistration(request, result) {
-  if (registration !== request) return;
-  registration = null;
+function finishPrompt(request, result) {
+  if (pendingPrompt !== request) return;
+  pendingPrompt = null;
   clearTimeout(request.deadline);
   request.popup?.disconnect();
   if (result) request.source.postMessage(result);
 }
 
-async function offerRegistration(source, { publicKey, excluded }) {
+function registrationAccount(origin, host, publicKey) {
+  const { rpId } = validateCreateRequest({ publicKey, origin, hostname: host });
+  const account = typeof publicKey.user.name === "string" && publicKey.user.name.trim();
+  if (rpId !== host || !account || account.length > 200 || !publicKey.rp?.name ||
+      /[\u202a-\u202e\u2066-\u2069]/u.test(account) ||
+      publicKey.authenticatorSelection?.authenticatorAttachment === "cross-platform") return null;
+  return account;
+}
+
+async function offerPasskey(source, { publicKey, channel }) {
   const sender = source.sender;
   const origin = loginOrigin(sender.url);
   const native = () => source.postMessage({ native: true });
   if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return native();
+  if (pendingPrompt) return source.postMessage({});
+  if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128) return native();
   const { hostname: host } = new URL(origin);
-  let rpId;
-  try {
-    ({ rpId } = validateCreateRequest({ publicKey, origin, hostname: host }));
-  } catch {
-    return native();
-  }
-  const account = typeof publicKey.user.name === "string" && publicKey.user.name.trim();
-  if (rpId !== host || !account || account.length > 200 || !publicKey.rp?.name ||
-      /[\u202a-\u202e\u2066-\u2069]/u.test(account) ||
-      publicKey.authenticatorSelection?.userVerification === "required" ||
-      publicKey.authenticatorSelection?.authenticatorAttachment === "cross-platform") return native();
-  if (registration) return source.postMessage({});
   const request = {
-    source, origin, host, account, publicKey, excluded,
-    tabId: sender.tab.id, windowId: sender.tab.windowId,
+    source, origin, host, publicKey, tabId: sender.tab.id, windowId: sender.tab.windowId,
   };
-  registration = request;
-  request.deadline = setTimeout(() => finishRegistration(request, {}), 120000);
-  source.onDisconnect.addListener(() => finishRegistration(request));
+  pendingPrompt = request;
+  request.deadline = setTimeout(() => finishPrompt(request, {}), 120000);
+  source.onDisconnect.addListener(() => finishPrompt(request));
   try {
     request.portalUrl = (await readLocal()).portalUrl;
-    if (!await canRegister(request)) return finishRegistration(request, { native: true });
-    if (registration !== request) return;
+    if (!await canProceed(request)) return finishPrompt(request, { native: true });
+    const portalHost = new URL(request.portalUrl).hostname;
+
+    if (channel) {
+      const armed = await consumeArm(request.tabId, channel, "assert");
+      if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== host ||
+          (publicKey.rpId && publicKey.rpId !== host)) return finishPrompt(request, { native: true });
+      request.assertion = buildAssertPayload(armed, origin, { publicKey });
+      request.assertion.rp_id = host;
+      request.account = armed.passkeyAccount || armed.passkeyLabel;
+    } else {
+      request.account = registrationAccount(origin, host, publicKey);
+      if (!request.account) return finishPrompt(request, { native: true });
+      request.credentialId = crypto.getRandomValues(new Uint8Array(32));
+    }
+    if (request.assertion || publicKey.authenticatorSelection?.userVerification === "required") {
+      if (portalHost === host) return finishPrompt(request, { native: true });
+      const { ok, data } = await verificationOptions(request.portalUrl, {
+        action: request.assertion ? "assert" : "save", origin, rp_id: host, challenge: publicKey.challenge,
+        target: request.assertion?.name ?? toBase64(request.credentialId),
+      });
+      if (!ok || !data?.challenge_id || data.publicKey?.rpId !== portalHost ||
+          data.publicKey.userVerification !== "required" || !data.publicKey.allowCredentials?.length) {
+        return finishPrompt(request, { native: true });
+      }
+      // Do not let unrelated response fields change the WebAuthn request.
+      const { challenge, rpId, userVerification, allowCredentials, timeout } = data.publicKey;
+      request.options = { challenge_id: data.challenge_id, publicKey: { challenge, rpId, userVerification, allowCredentials, timeout } };
+    }
+    if (request.options && !await canProceed(request)) return finishPrompt(request, {});
+    if (pendingPrompt !== request) return;
     request.ready = true;
     await chrome.action.openPopup({ windowId: request.windowId });
     setTimeout(() => {
-      if (!request.popup) finishRegistration(request, {});
+      if (!request.popup) finishPrompt(request, {});
     }, 3000);
   } catch {
-    finishRegistration(request, { native: true });
+    finishPrompt(request, { native: true });
   }
 }
 
-async function saveRegistration(request) {
-  const { origin, host, portalUrl, tabId, publicKey } = request;
-  // Check exclusions only after approval. The Portal index doesn't expose credential
-  // IDs, so let Chrome handle registration if any local key could be excluded.
-  if (request.excluded) {
-    const keys = await listPasskeys(portalUrl, null);
-    if (!keys || keys.some(key => key.rp_id === host)) return finishRegistration(request, { native: true });
+async function confirmPasskey(request, proof) {
+  const { origin, host, portalUrl, tabId, publicKey, credentialId, assertion, options } = request;
+  if (options && proof?.challenge_id !== options.challenge_id) throw new Error("Verification required");
+  if (assertion) {
+    if (!await canProceed(request) || pendingPrompt !== request) return finishPrompt(request, {});
+    const result = await signIn(tabId, portalUrl, assertion, proof);
+    return finishPrompt(request, result.ok ? { ok: true, publicResponse: result.publicResponse } : {});
   }
-  const created = await createPasskeyCredential({ origin, hostname: host, publicKey, label: host });
-  if (!await canRegister(request)) throw new Error("Site or Portal changed");
-  if (registration !== request) return;
-  const saved = await savePasskey(portalUrl, created.vaultPayload);
+  // Match excluded IDs, not every account on the site. Older agents lack the digest.
+  if (publicKey.excludeCredentials?.length) {
+    const keys = await listPasskeys(portalUrl, null);
+    const digests = new Set(await Promise.all(publicKey.excludeCredentials.map(async id =>
+      toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
+    const local = keys?.filter(key => key.rp_id === host);
+    if (local?.some(key => digests.has(key.credential_digest))) {
+      return finishPrompt(request, { duplicate: true });
+    }
+    if (!local || local.some(key => !key.credential_digest)) {
+      return finishPrompt(request, { native: true });
+    }
+  }
+  const created = await createPasskeyCredential({ origin, hostname: host, publicKey, label: host, credentialId });
+  if (!await canProceed(request)) throw new Error("Site or Portal changed");
+  if (pendingPrompt !== request) return;
+  const verification = options ? { proof, challenge: publicKey.challenge } : null;
+  const saved = await savePasskey(portalUrl, created.vaultPayload, verification);
   if (!saved.ok || saved.data?.rp_id !== host) throw new Error("Could not save passkey");
-  finishRegistration(request, { publicResponse: created.publicResponse });
+  finishPrompt(request, { publicResponse: await created.attest(Boolean(verification)) });
   await recordSuccess(tabId, `Saved ${host} (${request.account})`, saved.data);
 }
 
@@ -294,7 +336,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "registration") {
     const receive = (message) => {
       port.onMessage.removeListener(receive);
-      void offerRegistration(port, message).catch(() => port.disconnect());
+      void offerPasskey(port, message).catch(() => port.disconnect());
     };
     port.onMessage.addListener(receive);
     return;
@@ -302,29 +344,32 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "confirmation" || port.sender.url !== chrome.runtime.getURL("popup.html") || port.sender.tab) {
     return port.disconnect();
   }
-  const request = registration;
+  const request = pendingPrompt;
   if (!request?.ready || request.popup) return port.disconnect();
   port.onDisconnect.addListener(() => {
     if (request.popup === port) {
       request.popup = null;
-      finishRegistration(request, {});
+      finishPrompt(request, {});
     }
   });
   port.onMessage.addListener((message) => {
-    if (registration !== request || (request.popup && request.popup !== port)) return port.disconnect();
+    if (pendingPrompt !== request || (request.popup && request.popup !== port)) return port.disconnect();
     if (request.decided) return;
     if (!request.popup) {
       if (message.tabId !== request.tabId) return port.disconnect();
       request.popup = port;
-      port.postMessage({ host: new URL(request.origin).host, account: request.account });
+      port.postMessage({
+        host: new URL(request.origin).host, account: request.account,
+        signIn: Boolean(request.assertion), options: request.options,
+      });
       return;
     }
     if (!message.choice) return;
     request.decided = true;
-    if (message.choice !== "save") return finishRegistration(request, { native: message.choice === "browser" });
-    void saveRegistration(request).catch(() => {
-      finishRegistration(request, {});
-      void recordFailure(request.tabId, "Could not save this passkey. Try again on the site.");
+    if (message.choice !== "save") return finishPrompt(request, { native: message.choice === "browser" });
+    void confirmPasskey(request, message.proof).catch(() => {
+      finishPrompt(request, {});
+      void recordFailure(request.tabId, "Could not use this passkey. Try again on the site.");
     });
   });
 });
@@ -359,10 +404,17 @@ async function handleWebAuthnGet(msg, sender) {
     return recordFailure(tabId, "Site or Portal changed. Select the passkey action again.");
   }
 
-  const assertedRes = await assertPasskey(portalUrl, buildAssertPayload(armed, allowed.url.origin, msg));
+  return signIn(tabId, portalUrl, buildAssertPayload(armed, allowed.url.origin, msg));
+}
+
+async function signIn(tabId, portalUrl, payload, proof) {
+  const assertedRes = await assertPasskey(portalUrl, payload, proof);
   if (!assertedRes.ok) return recordFailure(tabId, assertedRes.error);
 
   const data = assertedRes.data;
+  if (proof && !(fromBase64Url(data?.authenticator_data)[32] & 0x04)) {
+    return recordFailure(tabId, "Update Nako to use verified passkeys.");
+  }
   const saved = data?.passkey;
   const who = saved?.account ? ` (${saved.account})` : "";
   await recordSuccess(tabId, `Signed in to ${saved?.rp_id || allowed.url.hostname}${who}`, saved);

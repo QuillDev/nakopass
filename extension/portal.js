@@ -76,11 +76,17 @@ async function portalPost(portalUrl, path, payload) {
   return { ok: true, data: body };
 }
 
-export function savePasskey(url, payload) {
+export function verificationOptions(url, scope) {
+  return portalPost(url, "/api/agent-passkeys/verify/options", scope);
+}
+
+export function savePasskey(url, payload, verification) {
+  if (verification) return portalPost(url, "/api/agent-passkeys/verify/save", { passkey: payload, ...verification });
   return portalPost(url, "/api/agent-passkeys", payload);
 }
 
-export function assertPasskey(url, payload) {
+export function assertPasskey(url, payload, proof) {
+  if (proof) return portalPost(url, "/api/agent-passkeys/verify/assert", { assertion: payload, proof });
   return portalPost(url, "/api/agent-passkeys/assert", payload);
 }
 

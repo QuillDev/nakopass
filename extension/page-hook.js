@@ -161,6 +161,7 @@
             userVerification: pk.authenticatorSelection.userVerification,
           }
         : {},
+      excludeCredentials: (pk.excludeCredentials || []).map(c => bufToB64Url(c.id)),
       extensions: pk.extensions ? { credProps: Boolean(pk.extensions.credProps) } : {},
     };
   }
@@ -177,7 +178,8 @@
       if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent" ||
           !document.hasFocus() || !navigator.userActivation.isActive || document.hidden ||
           document.featurePolicy?.allowsFeature("publickey-credentials-create") === false ||
-          selection?.userVerification === "required" || selection?.authenticatorAttachment === "cross-platform" ||
+          selection?.authenticatorAttachment === "cross-platform" || pk.excludeCredentials?.length > 128 ||
+          pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024) ||
           (pk.attestation && pk.attestation !== "none") || Object.keys(pk.extensions || {}).some(k => k !== "credProps")) {
         return nativeCreate(options);
       }
@@ -210,7 +212,7 @@
           signal?.addEventListener("abort", abort, { once: true });
           window.addEventListener("pagehide", abort, { once: true });
           const request = new CustomEvent("nakopass:create", {
-            cancelable: true, detail: JSON.stringify({ id, publicKey, excluded: Boolean(pk.excludeCredentials?.length) }),
+            cancelable: true, detail: JSON.stringify({ id, publicKey }),
           });
           if (window.dispatchEvent(request)) {
             done();
@@ -218,6 +220,7 @@
           }
         });
         if (result.native) return nativeCreate(options);
+        if (result.duplicate) throw new DOMException("Passkey already saved", "InvalidStateError");
         if (!result.publicResponse) throw new DOMException("Passkey not saved", "NotAllowedError");
         return buildAttestationCredential(result.publicResponse);
       } finally {
@@ -231,6 +234,7 @@
   function serializeGetPublicKey(pk) {
     return {
       challenge: bufToB64Url(pk.challenge),
+      userVerification: pk.userVerification,
       rpId: typeof pk.rpId === "string" ? pk.rpId : undefined,
       allowCredentials: Array.isArray(pk.allowCredentials)
         ? pk.allowCredentials
@@ -241,7 +245,7 @@
     };
   }
 
-  function dispatchBridgeRequest(action, publicKey, signal, buildCred) {
+  function dispatchBridgeRequest(action, publicKey, signal, buildCred, native) {
     if (signal?.aborted) {
       return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
     }
@@ -257,6 +261,7 @@
       };
       const onAbort = () => {
         pending.delete(reqId);
+        window.dispatchEvent(new CustomEvent("nakopass:abort", { detail: reqId }));
         cleanupAbort();
         disarmLocal();
         reject(new DOMException("The operation was aborted.", "AbortError"));
@@ -264,6 +269,11 @@
       if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
       pending.set(reqId, {
+        native: () => {
+          cleanupAbort();
+          disarmLocal();
+          resolve(native());
+        },
         resolve: (pub) => {
           cleanupAbort();
           disarmLocal();
@@ -286,7 +296,7 @@
     });
   }
 
-  // Portal authorizes vault access, not a fresh identity check for this site.
+  // An armed sign-in is one-shot, even when an unsupported request goes to Chrome.
   function handOffToBrowser() {
     const channel = activeChannel;
     disarmLocal();
@@ -304,11 +314,13 @@
       if (activeChannel !== channel || !restoreHandler || !pk || options.mediation === "conditional") {
         return credentials.get(options);
       }
-      if (pk.userVerification === "required") {
+      if (pk.userVerification === "required" && (window.top !== window || document.hidden || !document.hasFocus() ||
+          document.featurePolicy?.allowsFeature("publickey-credentials-get") === false || options.mediation === "silent" ||
+          Object.keys(pk.extensions || {}).length)) {
         handOffToBrowser();
         return credentials.get(options);
       }
-      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential);
+      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential, () => credentials.get(options));
     }
     // Leave the installed providers untouched. Only route the chosen action for this page.
     const selected = new Proxy(credentials, {
@@ -341,7 +353,9 @@
       const entry = pending.get(msg.reqId);
       if (!entry) return;
       pending.delete(msg.reqId);
-      if (msg.ok && msg.publicResponse) {
+      if (msg.native) {
+        entry.native();
+      } else if (msg.ok && msg.publicResponse) {
         entry.resolve(msg.publicResponse);
       } else {
         entry.reject(new DOMException(msg.error || "nakopass request failed", "NotAllowedError"));

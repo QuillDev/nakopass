@@ -8,6 +8,7 @@ use rune::{
     AppHandle, AppSpec, Cx, El, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text,
 };
 use serde::Deserialize;
+use std::time::Duration;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "chrome.rs"]
@@ -15,6 +16,8 @@ mod platform;
 #[cfg(target_os = "android")]
 #[path = "android.rs"]
 mod platform;
+
+const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 struct Passkey {
@@ -37,6 +40,63 @@ impl Passkey {
     }
 }
 
+#[derive(Deserialize)]
+struct Login {
+    id: String,
+    label: String,
+    username: Option<String>,
+    #[serde(default)]
+    uris: Vec<String>,
+    folder: Option<String>,
+    #[serde(default)]
+    has_password: bool,
+    #[serde(default)]
+    has_totp: bool,
+    #[serde(default)]
+    here: bool,
+}
+impl Login {
+    fn matches(&self, query: &str) -> bool {
+        self.label.to_lowercase().contains(query)
+            || self
+                .username
+                .as_deref()
+                .is_some_and(|v| v.to_lowercase().contains(query))
+            || self
+                .folder
+                .as_deref()
+                .is_some_and(|v| v.to_lowercase().contains(query))
+            || self.uris.iter().any(|u| u.to_lowercase().contains(query))
+    }
+    fn primary_site(&self) -> Option<&str> {
+        self.uris.first().map(|raw| {
+            raw.strip_prefix("https://")
+                .or_else(|| raw.strip_prefix("http://"))
+                .unwrap_or(raw)
+                .split('/')
+                .next()
+                .unwrap_or(raw)
+        })
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct TotpCode {
+    code: String,
+    remaining_ms: i64,
+}
+
+#[derive(Clone, Deserialize)]
+struct RevealedLogin {
+    id: String,
+    username: Option<String>,
+    password: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    has_totp: bool,
+    totp: Option<TotpCode>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Vault {
@@ -44,10 +104,19 @@ struct Vault {
     connected: bool,
     site: Option<String>,
     keys: Vec<Passkey>,
+    logins: Vec<Login>,
     label: String,
     message: String,
     armed: Option<String>,
     needs_login: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Reply {
+    Vault { vault: Vault },
+    Secret { secret: RevealedLogin },
+    Totp { id: String, totp: TotpCode },
 }
 
 #[derive(Default)]
@@ -56,7 +125,9 @@ enum Page {
     List,
     Connect,
     Add,
+    Login(String),
     Remove(String),
+    RemoveLogin(String),
 }
 
 #[allow(dead_code)]
@@ -69,6 +140,10 @@ enum Action {
     Use(String),
     Cancel,
     Login(String),
+    RevealLogin(String),
+    Totp(String),
+    RemoveLogin(String),
+    OpenImport,
 }
 
 struct State {
@@ -76,6 +151,9 @@ struct State {
     logo: Pixels,
     vault: Vault,
     page: Page,
+    revealed: Option<RevealedLogin>,
+    show_password: bool,
+    copied: String,
     query: TextEdit,
     origin: TextEdit,
     label: TextEdit,
@@ -94,6 +172,9 @@ impl State {
             logo: Pixels::from_rgba(w, h, rgba),
             vault: Vault::default(),
             page: Page::List,
+            revealed: None,
+            show_password: false,
+            copied: String::new(),
             query: TextEdit::default(),
             origin: TextEdit::new("https://portal.nako.bot"),
             label: TextEdit::default(),
@@ -110,10 +191,17 @@ impl State {
         self.error.clear();
         platform::request(self.handle.clone(), action);
     }
-    fn finish(&mut self, result: Result<Vault, String>) {
+    fn open_login(&mut self, id: String) {
+        self.revealed = None;
+        self.show_password = false;
+        self.copied.clear();
+        self.page = Page::Login(id.clone());
+        self.run(Action::RevealLogin(id));
+    }
+    fn finish(&mut self, result: Result<Reply, String>) {
         self.busy = false;
         match result {
-            Ok(vault) => {
+            Ok(Reply::Vault { vault }) => {
                 if self.vault.origin != vault.origin || !vault.connected {
                     self.query = TextEdit::default();
                     self.all = false;
@@ -122,21 +210,56 @@ impl State {
                     self.origin = TextEdit::new(&vault.origin);
                 }
                 self.label = TextEdit::new(&vault.label);
+                self.clear_secret();
                 self.page = Page::List;
                 self.vault = vault;
             }
+            Ok(Reply::Secret { secret }) => {
+                self.page = Page::Login(secret.id.clone());
+                self.revealed = Some(secret);
+                self.show_password = false;
+                self.copied.clear();
+            }
+            Ok(Reply::Totp { id, totp }) => {
+                if let Some(rev) = &mut self.revealed
+                    && rev.id == id
+                {
+                    rev.totp = Some(totp);
+                    self.copied.clear();
+                }
+            }
             Err(err) => {
                 self.error = err;
-                self.page = Page::List;
+                if matches!(self.page, Page::Login(_)) && self.revealed.is_none() {
+                    self.page = Page::List;
+                }
             }
         }
+    }
+    fn clear_secret(&mut self) {
+        self.revealed = None;
+        self.show_password = false;
+        self.copied.clear();
     }
     fn connect(&mut self) {
         self.run(Action::Connect(self.origin.text.trim().to_owned()));
     }
     fn back(&mut self) {
         self.error.clear();
+        self.clear_secret();
         self.page = Page::List;
+    }
+    fn copy_plain(&mut self, value: String, label: &'static str) {
+        self.copied = label.to_owned();
+        let handle = self.handle.clone();
+        handle.update(move |_, tx| tx.copy(value));
+    }
+    fn copy_sensitive(&mut self, value: String, label: &'static str) {
+        self.copied = label.to_owned();
+        let handle = self.handle.clone();
+        handle.update(move |_, tx| {
+            let _ = tx.copy_secret(value, SECRET_CLIPBOARD_TTL);
+        });
     }
 }
 
@@ -158,7 +281,14 @@ fn title(k: &Kit, label: &str) -> El {
 fn back(k: &Kit) -> El {
     action(k, "Cancel", Style::Ghost, State::back)
 }
-fn details(k: &Kit, p: &Passkey, show_site: bool) -> El {
+fn format_otp(code: &str) -> String {
+    if code.len() == 6 {
+        format!("{} {}", &code[..3], &code[3..])
+    } else {
+        code.to_owned()
+    }
+}
+fn passkey_details(k: &Kit, p: &Passkey, show_site: bool) -> El {
     let detail = match p.account.as_deref() {
         Some(a) if show_site => format!("{a} · {}", p.rp_id),
         Some(a) => a.to_owned(),
@@ -181,6 +311,39 @@ fn details(k: &Kit, p: &Passkey, show_site: bool) -> El {
                 .truncate(),
         )
 }
+fn login_details(k: &Kit, l: &Login, show_site: bool) -> El {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(user) = l.username.as_deref() {
+        parts.push(user);
+    }
+    if show_site && let Some(site) = l.primary_site() {
+        parts.push(site);
+    }
+    if l.has_totp {
+        parts.push("OTP");
+    }
+    let detail = if parts.is_empty() {
+        l.primary_site().unwrap_or("Saved login").to_owned()
+    } else {
+        parts.join(" · ")
+    };
+    col()
+        .min_w(0.)
+        .grow(1.)
+        .gap(3.)
+        .child(
+            text(&l.label)
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .truncate(),
+        )
+        .child(
+            text(detail)
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .truncate(),
+        )
+}
 fn list(s: &State, k: &Kit) -> El {
     let v = &s.vault;
     let query = s.query.text.trim().to_lowercase();
@@ -188,8 +351,8 @@ fn list(s: &State, k: &Kit) -> El {
     let mut field = TextInput::new("search", &s.query)
         .width(None)
         .leading_icon(&icons::SEARCH)
-        .label("Search all passkeys")
-        .placeholder("Search all passkeys")
+        .label("Search logins and passkeys")
+        .placeholder("Search logins and passkeys")
         .on_edit(|s: &mut State| &mut s.query);
     if !s.query.text.is_empty() {
         field = field.trailing(
@@ -206,16 +369,17 @@ fn list(s: &State, k: &Kit) -> El {
         .child(muted(
             k,
             if global {
-                "All passkeys"
+                "All items"
             } else {
                 v.site.as_deref().unwrap_or_default()
             },
         ))
         .child(el().grow(1.));
-    if v.site.is_some() && query.is_empty() && (s.all || v.keys.iter().any(|p| !p.here)) {
+    let has_other = v.keys.iter().any(|p| !p.here) || v.logins.iter().any(|l| !l.here);
+    if v.site.is_some() && query.is_empty() && (s.all || has_other) {
         heading = heading.child(action(
             k,
-            if s.all { "This site" } else { "All passkeys" },
+            if s.all { "This site" } else { "All items" },
             Style::Ghost,
             |s| s.all = !s.all,
         ));
@@ -236,11 +400,11 @@ fn list(s: &State, k: &Kit) -> El {
         let mut item = row()
             .key(format!("key-{id}"))
             .w_full()
-            .min_h(62.)
+            .min_h(58.)
             .gap(9.)
             .center_y()
             .child(icon(&icons::KEY_ROUND, 18.).color(k.c.icon_muted))
-            .child(details(k, p, global));
+            .child(passkey_details(k, p, global));
         if p.here {
             let name = id.clone();
             item = item.child(action(k, "Sign in", Style::Neutral, move |s| {
@@ -257,15 +421,41 @@ fn list(s: &State, k: &Kit) -> El {
             ),
         );
     }
+    for l in v
+        .logins
+        .iter()
+        .filter(|l| (global || l.here) && l.matches(&query))
+    {
+        empty = false;
+        let id = l.id.clone();
+        let glyph = if l.has_password || !l.has_totp {
+            &icons::LOCK
+        } else {
+            &icons::CLOCK
+        };
+        let open_id = id.clone();
+        let item = row()
+            .key(format!("login-{id}"))
+            .w_full()
+            .min_h(58.)
+            .gap(9.)
+            .center_y()
+            .child(icon(glyph, 18.).color(k.c.icon_muted))
+            .child(login_details(k, l, global))
+            .child(action(k, "Open", Style::Neutral, move |s| {
+                s.open_login(open_id.clone())
+            }));
+        results = results.child(item);
+    }
     if empty {
         results = results.child(muted(
             k,
             if !query.is_empty() {
-                "No matching passkeys"
+                "No matching items"
             } else if global {
-                "No saved passkeys"
+                "No saved logins or passkeys"
             } else {
-                "No passkeys for this site"
+                "Nothing saved for this site"
             },
         ));
     }
@@ -276,6 +466,202 @@ fn list(s: &State, k: &Kit) -> El {
         .child(field.build(k))
         .child(heading)
         .child(results)
+}
+fn field_row(k: &Kit, label: &str, value: String, buttons: El) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(2.)
+                .child(muted(k, label))
+                .child(
+                    text(value)
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_base)
+                        .truncate(),
+                ),
+        )
+        .child(buttons)
+}
+fn login_detail(s: &State, k: &Kit, id: &str) -> El {
+    let Some(meta) = s.vault.logins.iter().find(|l| l.id == id) else {
+        return col()
+            .gap(12.)
+            .child(muted(k, "Login not found"))
+            .child(action(k, "Back", Style::Ghost, State::back));
+    };
+    let mut body = col()
+        .key(format!("detail-{id}"))
+        .grow(1.)
+        .min_h(0.)
+        .gap(12.)
+        .scroll(ScrollSpec::default())
+        .child(
+            row()
+                .center_y()
+                .gap(8.)
+                .child(
+                    IconButton::new(&icons::ARROW_LEFT)
+                        .variant(IconButtonVariant::Ghost)
+                        .label("Back")
+                        .on_press(State::back)
+                        .build(k),
+                )
+                .child(
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(2.)
+                        .child(title(k, &meta.label))
+                        .child(muted(
+                            k,
+                            meta.primary_site()
+                                .or(meta.folder.as_deref())
+                                .unwrap_or_default(),
+                        )),
+                ),
+        );
+    if let Some(rev) = s.revealed.as_ref().filter(|r| r.id == id) {
+        if let Some(user) = rev.username.as_deref() {
+            let copy_val = user.to_owned();
+            body = body.child(field_row(
+                k,
+                "Username",
+                user.to_owned(),
+                IconButton::new(&icons::COPY)
+                    .variant(IconButtonVariant::Ghost)
+                    .label("Copy username")
+                    .on_press(move |s: &mut State| {
+                        s.copy_plain(copy_val.clone(), "Copied username")
+                    })
+                    .build(k),
+            ));
+        }
+        if let Some(pw) = rev.password.as_deref() {
+            let shown = if s.show_password {
+                pw.to_owned()
+            } else {
+                "••••••••••••".to_owned()
+            };
+            let copy_val = pw.to_owned();
+            let eye = if s.show_password {
+                &icons::EYE_OFF
+            } else {
+                &icons::EYE
+            };
+            let btns = row()
+                .gap(4.)
+                .child(
+                    IconButton::new(eye)
+                        .variant(IconButtonVariant::Ghost)
+                        .label(if s.show_password {
+                            "Hide password"
+                        } else {
+                            "Show password"
+                        })
+                        .on_press(|s: &mut State| s.show_password = !s.show_password)
+                        .build(k),
+                )
+                .child(
+                    IconButton::new(&icons::COPY)
+                        .variant(IconButtonVariant::Ghost)
+                        .label("Copy password")
+                        .on_press(move |s: &mut State| {
+                            s.copy_sensitive(copy_val.clone(), "Copied password")
+                        })
+                        .build(k),
+                );
+            body = body.child(field_row(k, "Password", shown, btns));
+        }
+        if let Some(totp) = &rev.totp {
+            let secs = ((totp.remaining_ms.max(0) + 999) / 1000).max(1);
+            let copy_val = totp.code.clone();
+            let refresh_id = id.to_owned();
+            let btns = row()
+                .gap(4.)
+                .child(
+                    IconButton::new(&icons::REFRESH)
+                        .variant(IconButtonVariant::Ghost)
+                        .label("Refresh OTP")
+                        .on_press(move |s: &mut State| s.run(Action::Totp(refresh_id.clone())))
+                        .build(k),
+                )
+                .child(
+                    IconButton::new(&icons::COPY)
+                        .variant(IconButtonVariant::Ghost)
+                        .label("Copy OTP")
+                        .on_press(move |s: &mut State| {
+                            s.copy_sensitive(copy_val.clone(), "Copied OTP")
+                        })
+                        .build(k),
+                );
+            body = body.child(field_row(
+                k,
+                &format!("One-time code · {secs}s"),
+                format_otp(&totp.code),
+                btns,
+            ));
+        } else if rev.has_totp {
+            let refresh_id = id.to_owned();
+            body = body.child(field_row(
+                k,
+                "One-time code",
+                "Tap refresh".to_owned(),
+                IconButton::new(&icons::REFRESH)
+                    .variant(IconButtonVariant::Ghost)
+                    .label("Refresh OTP")
+                    .on_press(move |s: &mut State| s.run(Action::Totp(refresh_id.clone())))
+                    .build(k),
+            ));
+        }
+        if let Some(notes) = rev.notes.as_deref() {
+            let copy_val = notes.to_owned();
+            body = body.child(
+                col()
+                    .gap(4.)
+                    .child(
+                        row()
+                            .center_y()
+                            .child(muted(k, "Notes"))
+                            .child(el().grow(1.))
+                            .child(
+                                IconButton::new(&icons::COPY)
+                                    .variant(IconButtonVariant::Ghost)
+                                    .label("Copy notes")
+                                    .on_press(move |s: &mut State| {
+                                        s.copy_sensitive(copy_val.clone(), "Copied notes")
+                                    })
+                                    .build(k),
+                            ),
+                    )
+                    .child(muted(k, notes)),
+            );
+        }
+        if !s.copied.is_empty() {
+            body = body.child(muted(k, &s.copied));
+        }
+    } else if s.busy {
+        body = body.child(muted(k, "Loading login…"));
+    }
+    let del_id = id.to_owned();
+    col()
+        .grow(1.)
+        .min_h(0.)
+        .gap(10.)
+        .child(body)
+        .child(
+            row()
+                .justify_end()
+                .gap(8.)
+                .child(action(k, "Back", Style::Ghost, State::back))
+                .child(action(k, "Delete", Style::Danger, move |s| {
+                    s.page = Page::RemoveLogin(del_id.clone())
+                })),
+        )
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = &nako_kit(cx.env().system_dark);
@@ -304,6 +690,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let v = &s.vault;
     let browsing = !s.busy && v.connected && v.armed.is_none() && matches!(s.page, Page::List);
     if browsing {
+        if cfg!(target_arch = "wasm32") {
+            header = header.child(
+                IconButton::new(&icons::ARROW_DOWN_TO_LINE)
+                    .variant(IconButtonVariant::Ghost)
+                    .label("Import Bitwarden JSON")
+                    .on_press(|s: &mut State| s.run(Action::OpenImport))
+                    .build(k),
+            );
+        }
         header = header.child(
             IconButton::new(&icons::REFRESH)
                 .variant(IconButtonVariant::Ghost)
@@ -330,7 +725,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .wrap(),
         );
     }
-    let content = if s.busy {
+    let content = if s.busy && !matches!(s.page, Page::Login(_)) {
         muted(k, "Connecting to portal…")
     } else if v.origin.is_empty() || matches!(s.page, Page::Connect) {
         let mut buttons = row().justify_end().gap(8.);
@@ -368,6 +763,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(action(k, "Cancel", Style::Neutral, |s| {
                 s.run(Action::Cancel)
             }))
+    } else if let Page::Login(id) = &s.page {
+        login_detail(s, k, id)
     } else if let Page::Remove(id) = &s.page {
         let id = id.clone();
         let p = v.keys.iter().find(|p| p.name == id).expect("selected key");
@@ -385,6 +782,27 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 "Delete passkey",
                 Style::Danger,
                 move |s| s.run(Action::Remove(id.clone())),
+            )))
+    } else if let Page::RemoveLogin(id) = &s.page {
+        let id = id.clone();
+        let l = v
+            .logins
+            .iter()
+            .find(|l| l.id == id)
+            .expect("selected login");
+        col()
+            .gap(10.)
+            .child(title(k, &l.label))
+            .child(muted(k, l.username.as_deref().unwrap_or_default()))
+            .child(muted(
+                k,
+                "Deleting this login removes it from your portal on every device.",
+            ))
+            .child(row().justify_end().gap(8.).child(back(k)).child(action(
+                k,
+                "Delete login",
+                Style::Danger,
+                move |s| s.run(Action::RemoveLogin(id.clone())),
             )))
     } else if matches!(s.page, Page::Add) {
         col()

@@ -16,11 +16,15 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         Action::Save(label) => ("save", label),
         Action::Cancel => ("cancel", String::new()),
         Action::Remove(name) => ("remove", name),
+        Action::RevealLogin(id) => ("reveal_login", id),
+        Action::Totp(id) => ("totp_login", id),
+        Action::RemoveLogin(id) => ("remove_login", id),
+        Action::OpenImport => ("open_import", String::new()),
         Action::Disconnect => unreachable!(),
     };
     wasm_bindgen_futures::spawn_local(async move {
         let result = match command(kind, &value).await {
-            Ok(json) => serde_json::from_str(&json.as_string().unwrap_or_default())
+            Ok(json) => serde_json::from_str::<Reply>(&json.as_string().unwrap_or_default())
                 .map_err(|_| "Unexpected portal response".to_owned()),
             Err(e) => Err(e
                 .as_string()

@@ -1,20 +1,20 @@
 # nakopass
 
-An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both currently handle **passkeys** using the existing Nako Portal integration. The password storage library is separate and experimental. No password sync, autofill, OS passkey provider, account migration, or agent access to passwords is enabled.
+An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. No form autofill, password generation, editing, or OS passkey provider is enabled yet.
 
 ## Chrome
 
 Run `bun run package:chrome` first to build `extension/rune/` (the WebAssembly UI bundle and fonts), then use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
 
-Connect the trusted Portal origin and sign in to Portal as owner. Search matches parts of a label, account or domain across the vault. Only matching sites can use a passkey. Select **New** to label and arm a save, or **Sign in** for a specific account, then start the action on that page. Chrome handles requests that require user verification. Cancel, expiry or leaving the document ends the choice.
+Connect the trusted Portal origin and sign in to Portal as owner. Search matches parts of a label, account, folder, or domain across logins and passkeys. Select **Open** on a login to copy usernames, copy or reveal passwords, or copy live one-time codes. Select the import button in the header to import an unencrypted Bitwarden JSON export (passwords, OTPs, and passkeys). Only matching sites can use a passkey. Select **New** to label and arm a save, or **Sign in** for a specific passkey, then start the action on that page. Chrome handles requests that require user verification. Cancel, expiry or leaving the document ends the choice.
 
-`extension/portal.js` handles Portal sessions, listing, saving, signing and removing passkeys. The browser supplies the existing session. The configured Portal receives new passkey material and remains the storage authority. No copy of the live vault is moved into this checkout. Signing out of Portal blocks subsequent vault operations.
+`extension/portal.js` handles Portal sessions, passkeys, logins, live OTP codes, and Bitwarden imports. The browser supplies the existing session. The configured Portal receives vault data and remains the storage authority. No copy of the live vault is moved into this checkout. Signing out of Portal blocks subsequent vault operations.
 
 ## Android
 
 Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emulator) with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script compiles `clients/` for Android, verifies `JNI_OnLoad`, and writes a locally signed preview APK to `dist/nakopass-<abi>.apk`.
 
-The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), and lets you browse, search, refresh, and delete passkeys.
+The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
 
 ## Development
 

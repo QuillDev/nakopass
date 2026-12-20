@@ -87,3 +87,35 @@ export function assertPasskey(url, payload) {
 export function deletePasskey(url, name) {
   return portalPost(url, `/api/agent-passkeys/${encodeURIComponent(name)}/remove`);
 }
+
+export async function listLogins(portalUrl) {
+  try {
+    const res = await fetch(`${portalUrl}/api/vault-logins`, {
+      method: "GET",
+      credentials: "include",
+      redirect: "error",
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+export function revealLogin(url, id) {
+  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/secret`, {});
+}
+
+export function getLoginTotp(url, id) {
+  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/totp`, {});
+}
+
+export function deleteLogin(url, id) {
+  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/remove`, {});
+}
+
+export function importBitwarden(url, json) {
+  return portalPost(url, "/api/vault-logins/import/bitwarden", { json });
+}

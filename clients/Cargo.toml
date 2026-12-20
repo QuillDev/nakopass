@@ -1,6 +1,6 @@
 [package]
 name = "nakopass"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -19,9 +19,9 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
-nako-client-auth = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
-nako-client-api = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
-nako-client-contracts = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
+nako-client-auth = { git = "https://github.com/QuillDev/nako", rev = "0c3657494b69685c051b88f7485d0f03f98772c2" }
+nako-client-api = { git = "https://github.com/QuillDev/nako", rev = "0c3657494b69685c051b88f7485d0f03f98772c2" }
+nako-client-contracts = { git = "https://github.com/QuillDev/nako", rev = "0c3657494b69685c051b88f7485d0f03f98772c2" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tokio = { version = "1", features = ["rt", "time", "sync"] }
 url = "2"

@@ -544,7 +544,7 @@ dependencies = [
 [[package]]
 name = "nako-client-api"
 version = "0.1.0"
-source = "git+https://github.com/QuillDev/nako?rev=ec4450e925f33380df322418d69b206ce3b6b2a7#ec4450e925f33380df322418d69b206ce3b6b2a7"
+source = "git+https://github.com/QuillDev/nako?rev=0c3657494b69685c051b88f7485d0f03f98772c2#0c3657494b69685c051b88f7485d0f03f98772c2"
 dependencies = [
  "nako-client-contracts",
  "reqwest",
@@ -555,7 +555,7 @@ dependencies = [
 [[package]]
 name = "nako-client-auth"
 version = "0.1.0"
-source = "git+https://github.com/QuillDev/nako?rev=ec4450e925f33380df322418d69b206ce3b6b2a7#ec4450e925f33380df322418d69b206ce3b6b2a7"
+source = "git+https://github.com/QuillDev/nako?rev=0c3657494b69685c051b88f7485d0f03f98772c2#0c3657494b69685c051b88f7485d0f03f98772c2"
 dependencies = [
  "base64 0.22.1",
  "js-sys",
@@ -576,7 +576,7 @@ dependencies = [
 [[package]]
 name = "nako-client-contracts"
 version = "0.1.0"
-source = "git+https://github.com/QuillDev/nako?rev=ec4450e925f33380df322418d69b206ce3b6b2a7#ec4450e925f33380df322418d69b206ce3b6b2a7"
+source = "git+https://github.com/QuillDev/nako?rev=0c3657494b69685c051b88f7485d0f03f98772c2#0c3657494b69685c051b88f7485d0f03f98772c2"
 dependencies = [
  "serde",
 ]
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "nakopass"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nako-client-api",
  "nako-client-auth",

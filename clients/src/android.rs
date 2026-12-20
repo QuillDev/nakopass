@@ -92,6 +92,12 @@ pub(super) fn install_update(version: &str) -> Result<(), String> {
         .map_err(|_| "Could not start the Android installer.".to_owned())
 }
 
+pub(super) fn setup(state: &mut State, request: &str) {
+    if std::fs::write(std::env::temp_dir().join("setup.request"), request).is_err() {
+        state.error = "Could not open autofill setup.".into();
+    }
+}
+
 pub(super) fn request(handle: AppHandle<State>, action: Action) {
     let resets_vault = !matches!(action, Action::RevealLogin(_) | Action::Totp(_));
     std::thread::spawn(move || {
@@ -115,6 +121,7 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'stati
     let store = Credentials::system();
     if matches!(action, Action::Disconnect) {
         store.delete(SERVICE).map_err(|_| STORAGE)?;
+        let _ = std::fs::write(std::env::temp_dir().join("setup.request"), "reset");
         return Ok(Reply::Vault {
             vault: Vault::default(),
         });

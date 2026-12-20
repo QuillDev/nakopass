@@ -71,6 +71,9 @@ python3 "$rune/../../scripts/check_android_so.py" --so "$so" --clang "$cc" --nm 
 
 mkdir -p "$work/dex" "$work/res/drawable-nodpi" "$work/apk/lib/$abi"
 cp ../extension/icons/icon-128.png "$work/res/drawable-nodpi/icon.png"
+if [[ -d android/res ]]; then
+  cp -a android/res/. "$work/res/"
+fi
 cp "$so" "$work/apk/lib/$abi/"
 
 kt_sources=(

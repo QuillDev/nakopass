@@ -20,7 +20,6 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
     let (kind, value) = match action {
         Action::Refresh => ("refresh", String::new()),
         Action::Connect(url) => ("connect", url),
-        Action::Login(url) => ("login", url),
         Action::Use(name) => ("use", name),
         Action::Cancel => ("cancel", String::new()),
         Action::Remove(name) => ("remove", name),
@@ -29,7 +28,8 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         Action::FillLogin(id) => ("fill_login", id),
         Action::RemoveLogin(id) => ("remove_login", id),
         Action::OpenImport => ("open_import", String::new()),
-        Action::Disconnect => unreachable!(),
+        Action::Disconnect => ("lock", String::new()),
+        Action::Prompt(kind, value) => (kind, value),
     };
     wasm_bindgen_futures::spawn_local(async move {
         let result = match command(kind, &value).await {

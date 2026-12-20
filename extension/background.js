@@ -1,7 +1,8 @@
 /** MV3 background service worker for nakopass (passkey registration & browser sign-in). */
-import { fromBase64Url, toBase64, toBase64Url, createPasskeyCredential, validateCreateRequest, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
+import { fromBase64Url, toBase64Url, createPasskeyCredential, validateCreateRequest, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
 import {
-  verificationOptions,
+  siteDigest,
+  lock,
   checkPortal,
   listPasskeys,
   savePasskey,
@@ -13,6 +14,8 @@ import {
   deleteLogin,
   importBitwarden,
 } from "./portal.js";
+
+void chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 
 const LOGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
@@ -62,10 +65,9 @@ const EXPIRED = "No passkey request reached nakopass in 3 minutes. Try again on 
 const NAVIGATED = "The previous page closed before nakopass received a request. Select the passkey action again on this page.";
 
 async function readLocal() {
-  return chrome.storage.local.get({
-    portalUrl: "",
-    lastResult: null,
-  });
+  const { portalUrl } = await chrome.storage.local.get({ portalUrl: "" });
+  const { lastResult } = await chrome.storage.session.get({ lastResult: null });
+  return { portalUrl, lastResult };
 }
 
 async function readArmedTabs() {
@@ -134,9 +136,7 @@ async function armTab(tabId, tabUrl, passkeyName) {
   const { portalUrl, lastResult } = await readLocal();
   const portal = await checkPortal(portalUrl);
   if (portal.status !== "connected") {
-    const msg = portal.message || (portal.status === "signed_out"
-      ? "Sign in to Nako Portal first"
-      : "Connect your Nako Portal first");
+    const msg = "Unlock nakopass first";
     return { ok: false, error: msg };
   }
 
@@ -177,20 +177,20 @@ async function armTab(tabId, tabUrl, passkeyName) {
   await writeArmedTabs(armedTabs);
   await chrome.alarms.create(`${DISARM_ALARM_PREFIX}${tabId}`, { delayInMinutes: 3 });
   await chrome.storage.session.remove(`notice:${tabId}`);
-  if (lastResult?.tabId === tabId) await chrome.storage.local.remove("lastResult");
+  if (lastResult?.tabId === tabId) await chrome.storage.session.remove("lastResult");
   await setBadge(tabId, "ON", "#16a34a", "Waiting for a passkey request on this page");
 
   return { ok: true, armed: armedTabs[String(tabId)] };
 }
 
 async function recordFailure(tabId, message) {
-  await chrome.storage.local.set({ lastResult: { ok: false, message, at: Date.now(), tabId } });
+  await chrome.storage.session.set({ lastResult: { ok: false, message, at: Date.now(), tabId } });
   await setBadge(tabId, "!", "#dc2626");
   return { ok: false, error: message };
 }
 
 async function recordSuccess(tabId, message, passkey) {
-  await chrome.storage.local.set({
+  await chrome.storage.session.set({
     lastResult: { ok: true, message, passkey, at: Date.now(), tabId },
   });
   await setBadge(tabId, "OK", "#16a34a");
@@ -220,10 +220,8 @@ let pendingPrompt = null;
 async function canProceed(request) {
   const { portalUrl, tabId, windowId } = request;
   if (!portalUrl) return false;
-  const portal = await checkPortal(portalUrl);
-  if (portal.status !== "connected" || portal.portalUrl !== portalUrl) return false;
   const [tab] = await chrome.tabs.query({ windowId, active: true });
-  return tab?.id === tabId && (await chrome.windows.getLastFocused()).id === windowId &&
+  return tab?.id === tabId && (!tab.url || loginOrigin(tab.url) === request.origin) && (await chrome.windows.getLastFocused()).id === windowId &&
     (await readLocal()).portalUrl === portalUrl;
 }
 
@@ -244,16 +242,33 @@ function registrationAccount(origin, host, publicKey) {
   return account;
 }
 
-async function offerPasskey(source, { publicKey, channel }) {
+async function matchingKeys(request, locked) {
+  const { publicKey, host, portalUrl } = request;
+  const allowed = new Set(await Promise.all((publicKey.allowCredentials || []).map(async id =>
+    toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
+  let keys;
+  if (locked) {
+    const { hints } = await chrome.storage.local.get("hints");
+    const site = await siteDigest(host);
+    keys = hints?.url === portalUrl ? hints.keys.filter(key => key.site === site) : [];
+  } else {
+    keys = (await listPasskeys(portalUrl)).filter(key => key.rp_id === host);
+  }
+  return keys.filter(key => allowed.size ? allowed.has(key.credential_digest) : key.is_resident);
+}
+
+async function offerPasskey(source, { publicKey, channel, signIn }) {
   const sender = source.sender;
   const origin = loginOrigin(sender.url);
   const native = () => source.postMessage({ native: true, reason: "request" });
   if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return native();
   if (pendingPrompt) return source.postMessage({});
-  if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128) return native();
+  if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128 ||
+      publicKey.allowCredentials?.length > 128) return native();
   const { hostname: host } = new URL(origin);
   const request = {
     source, origin, host, publicKey, tabId: sender.tab.id, windowId: sender.tab.windowId,
+    signIn: Boolean(channel || signIn),
   };
   pendingPrompt = request;
   request.deadline = setTimeout(() => finishPrompt(request, {}), 120000);
@@ -262,38 +277,32 @@ async function offerPasskey(source, { publicKey, channel }) {
   const fallback = () => finishPrompt(request, { native: true, reason });
   try {
     request.portalUrl = (await readLocal()).portalUrl;
-    if (!await canProceed(request)) return fallback();
-    const portalHost = new URL(request.portalUrl).hostname;
-
+    const portal = await checkPortal(request.portalUrl);
+    request.locked = portal.status === "locked";
+    if ((!request.locked && portal.status !== "connected") || !await canProceed(request)) return fallback();
+    if (new URL(request.portalUrl).hostname === host && request.portalUrl !== origin) return fallback();
     reason = "request";
-    if (channel) {
-      const armed = await consumeArm(request.tabId, channel, "assert");
-      if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== host ||
-          (publicKey.rpId && publicKey.rpId !== host)) return fallback();
-      request.assertion = buildAssertPayload(armed, origin, { publicKey });
-      request.assertion.rp_id = host;
-      request.account = armed.passkeyAccount || armed.passkeyLabel;
+    if (request.signIn) {
+      if (publicKey.rpId && publicKey.rpId !== host) return fallback();
+      if (channel) {
+        const armed = await consumeArm(request.tabId, channel, "assert");
+        if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== host) return fallback();
+        request.selected = armed.passkeyName;
+      }
+      request.keys = await matchingKeys(request, request.locked);
+      // A Portal restart can invalidate a session before Chrome's local expiry.
+      if (!request.locked && !request.keys.length && (await checkPortal(request.portalUrl)).status === "locked") {
+        request.locked = true;
+        request.keys = await matchingKeys(request, true);
+      }
+      if (!request.keys.length && !(request.locked && origin === request.portalUrl)) return fallback();
+      if (request.selected && !request.keys.some(k => k.name === request.selected)) return fallback();
+      request.verified = publicKey.userVerification === "required";
     } else {
       request.account = registrationAccount(origin, host, publicKey);
       if (!request.account) return fallback();
-      request.credentialId = crypto.getRandomValues(new Uint8Array(32));
+      request.verified = publicKey.authenticatorSelection?.userVerification === "required";
     }
-    if (request.assertion || publicKey.authenticatorSelection?.userVerification === "required") {
-      reason = "verification";
-      if (portalHost === host) return fallback();
-      const { ok, data } = await verificationOptions(request.portalUrl, {
-        action: request.assertion ? "assert" : "save", origin, rp_id: host, challenge: publicKey.challenge,
-        target: request.assertion?.name ?? toBase64(request.credentialId),
-      });
-      if (!ok || !data?.challenge_id || data.publicKey?.rpId !== portalHost ||
-          data.publicKey.userVerification !== "required" || !data.publicKey.allowCredentials?.length) {
-        return fallback();
-      }
-      // Do not let unrelated response fields change the WebAuthn request.
-      const { challenge, rpId, userVerification, allowCredentials, timeout } = data.publicKey;
-      request.options = { challenge_id: data.challenge_id, publicKey: { challenge, rpId, userVerification, allowCredentials, timeout } };
-    }
-    if (request.options && !await canProceed(request)) return finishPrompt(request, {});
     if (pendingPrompt !== request) return;
     reason = "popup";
     request.ready = true;
@@ -306,35 +315,61 @@ async function offerPasskey(source, { publicKey, channel }) {
   }
 }
 
-async function confirmPasskey(request, proof) {
-  const { origin, host, portalUrl, tabId, publicKey, credentialId, assertion, options } = request;
-  if (options && proof?.challenge_id !== options.challenge_id) throw new Error("Verification required");
-  if (assertion) {
-    if (!await canProceed(request) || pendingPrompt !== request) return finishPrompt(request, {});
-    const result = await signIn(tabId, portalUrl, assertion, proof);
+function showPrompt(request) {
+  const accounts = request.signIn && !request.locked
+    ? request.keys.filter(k => !request.selected || k.name === request.selected)
+      .map(k => ({ name: k.name, label: k.account || k.label })) : [];
+  request.popup.postMessage({
+    host: new URL(request.origin).host, account: request.account, accounts, url: request.portalUrl,
+    signIn: request.signIn, password: request.locked || request.verified,
+    scope: request.verified ? {
+      action: request.signIn ? "assert" : "save", origin: request.origin,
+      rp_id: request.host, challenge: request.publicKey.challenge,
+    } : undefined,
+  });
+}
+
+async function prepare(request, selected) {
+  const { origin, host, portalUrl, publicKey } = request;
+  if (request.signIn) {
+    const keys = await matchingKeys(request, false);
+    const name = request.selected || selected;
+    if (!keys.length) return finishPrompt(request, { native: true });
+    if (!name && (keys.length > 1 || !request.keys.some(k => k.credential_digest && k.credential_digest === keys[0].credential_digest))) {
+      if (pendingPrompt !== request) return;
+      request.keys = keys;
+      request.locked = false;
+      request.decided = false;
+      return showPrompt(request);
+    }
+    const key = name ? keys.find(k => k.name === name) : keys[0];
+    if (!key) return finishPrompt(request, {});
+    request.body = buildAssertPayload({ passkeyName: key.name }, origin, { publicKey });
+    request.body.rp_id = host;
+  } else {
+    if (publicKey.excludeCredentials?.length) {
+      const keys = await listPasskeys(portalUrl, null);
+      const digests = new Set(await Promise.all(publicKey.excludeCredentials.map(async id =>
+        toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
+      const local = keys?.filter(key => key.rp_id === host);
+      if (local?.some(key => digests.has(key.credential_digest))) return finishPrompt(request, { duplicate: true });
+      if (!local || local.some(key => !key.credential_digest)) return finishPrompt(request, { native: true });
+    }
+    request.created = await createPasskeyCredential({ origin, hostname: host, publicKey, label: host, credentialId: crypto.getRandomValues(new Uint8Array(32)) });
+    const passkey = request.created.vaultPayload;
+    request.body = request.verified ? { passkey, challenge: publicKey.challenge } : passkey;
+  }
+  const { tabId, body, verified } = request;
+  if (!await canProceed(request) || pendingPrompt !== request) return finishPrompt(request, {});
+  if (request.signIn) {
+    const result = await signIn(tabId, portalUrl, body, verified);
     return finishPrompt(request, result.ok ? { ok: true, publicResponse: result.publicResponse } : {});
   }
-  // Match excluded IDs, not every account on the site. Older agents lack the digest.
-  if (publicKey.excludeCredentials?.length) {
-    const keys = await listPasskeys(portalUrl, null);
-    const digests = new Set(await Promise.all(publicKey.excludeCredentials.map(async id =>
-      toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
-    const local = keys?.filter(key => key.rp_id === host);
-    if (local?.some(key => digests.has(key.credential_digest))) {
-      return finishPrompt(request, { duplicate: true });
-    }
-    if (!local || local.some(key => !key.credential_digest)) {
-      return finishPrompt(request, { native: true });
-    }
-  }
-  const created = await createPasskeyCredential({ origin, hostname: host, publicKey, label: host, credentialId });
-  if (!await canProceed(request)) throw new Error("Site or Portal changed");
-  if (pendingPrompt !== request) return;
-  const verification = options ? { proof, challenge: publicKey.challenge } : null;
-  const saved = await savePasskey(portalUrl, created.vaultPayload, verification);
-  if (!saved.ok || saved.data?.rp_id !== host) throw new Error("Could not save passkey");
-  finishPrompt(request, { publicResponse: await created.attest(Boolean(verification)) });
-  await recordSuccess(tabId, `Saved ${host} (${request.account})`, saved.data);
+  const saved = await savePasskey(portalUrl, body, verified);
+  if (!saved.ok || saved.data?.rp_id !== request.host) throw new Error("Could not save passkey");
+  finishPrompt(request, { publicResponse: await request.created.attest(request.verified) });
+  await listPasskeys(portalUrl);
+  await recordSuccess(tabId, `Saved ${request.host} (${request.account})`, saved.data);
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -359,20 +394,19 @@ chrome.runtime.onConnect.addListener((port) => {
   });
   port.onMessage.addListener((message) => {
     if (pendingPrompt !== request || (request.popup && request.popup !== port)) return port.disconnect();
-    if (request.decided) return;
     if (!request.popup) {
       if (message.tabId !== request.tabId) return port.disconnect();
       request.popup = port;
-      port.postMessage({
-        host: new URL(request.origin).host, account: request.account,
-        signIn: Boolean(request.assertion), options: request.options,
-      });
+      showPrompt(request);
       return;
     }
     if (!message.choice) return;
+    if (message.choice === "cancel" || message.choice === "browser") {
+      return finishPrompt(request, { native: message.choice === "browser" });
+    }
+    if (request.decided || message.choice !== "save") return;
     request.decided = true;
-    if (message.choice !== "save") return finishPrompt(request, { native: message.choice === "browser" });
-    void confirmPasskey(request, message.proof).catch(() => {
+    void prepare(request, message.selected).catch(() => {
       finishPrompt(request, {});
       void recordFailure(request.tabId, "Could not use this passkey. Try again on the site.");
     });
@@ -412,17 +446,17 @@ async function handleWebAuthnGet(msg, sender) {
   return signIn(tabId, portalUrl, buildAssertPayload(armed, allowed.url.origin, msg));
 }
 
-async function signIn(tabId, portalUrl, payload, proof) {
-  const assertedRes = await assertPasskey(portalUrl, payload, proof);
+async function signIn(tabId, portalUrl, payload, verified) {
+  const assertedRes = await assertPasskey(portalUrl, payload, verified);
   if (!assertedRes.ok) return recordFailure(tabId, assertedRes.error);
 
   const data = assertedRes.data;
-  if (proof && !(fromBase64Url(data?.authenticator_data)[32] & 0x04)) {
+  if (verified && !(fromBase64Url(data?.authenticator_data)[32] & 0x04)) {
     return recordFailure(tabId, "Update Nako to use verified passkeys.");
   }
   const saved = data?.passkey;
   const who = saved?.account ? ` (${saved.account})` : "";
-  await recordSuccess(tabId, `Signed in to ${saved?.rp_id || allowed.url.hostname}${who}`, saved);
+  await recordSuccess(tabId, `Signed in to ${saved?.rp_id || payload.rp_id}${who}`, saved);
 
   const publicResponse = {
     id: data.credential_id,
@@ -452,7 +486,7 @@ async function removeLogin(id, tabId) {
   if (!conn.ok) return conn;
   const res = await deleteLogin(conn.portalUrl, clean);
   if (!res.ok) return res;
-  await chrome.storage.local.set({
+  await chrome.storage.session.set({
     lastResult: { ok: true, message: res.data?.removed ? "Deleted login" : "Login already removed", at: Date.now(), tabId: tabId ?? null },
   });
   return { ok: true, removed: Boolean(res.data?.removed) };
@@ -467,7 +501,7 @@ async function runBitwardenImport(rawJson, tabId) {
   const d = res.data || {};
   const totalLogins = (d.logins_imported || 0) + (d.logins_updated || 0);
   const totalPasskeys = (d.passkeys_imported || 0) + (d.passkeys_updated || 0);
-  await chrome.storage.local.set({
+  await chrome.storage.session.set({
     lastResult: { ok: true, message: `Imported ${totalLogins} logins and ${totalPasskeys} passkeys`, at: Date.now(), tabId: tabId ?? null },
   });
   return { ok: true, data: d };
@@ -488,7 +522,7 @@ async function removePasskey(name, tabId) {
     const armedTabs = await readArmedTabs();
     if (armedTabs[String(tabId)]?.passkeyName === clean) await disarmTab(tabId);
   }
-  await chrome.storage.local.set({
+  await chrome.storage.session.set({
     lastResult: { ok: true, message: res.data?.removed ? "Deleted passkey" : "Passkey already removed", at: Date.now(), tabId: tabId ?? null },
   });
   return { ok: true, removed: Boolean(res.data?.removed) };
@@ -547,6 +581,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Never expose general vault commands or search results to page content scripts.
   if (sender.url !== chrome.runtime.getURL("popup.html") && sender.url !== chrome.runtime.getURL("import.html")) return false;
 
+  if (msg.type === "lock") {
+    readLocal().then(({ portalUrl }) => lock(portalUrl)).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (msg.type === "get_state") {
     (async () => {
       const { portalUrl, lastResult } = await readLocal();
@@ -566,13 +605,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      const portal = await checkPortal(portalUrl);
+      let portal = await checkPortal(portalUrl);
       let allPasskeys = [];
       let sitePasskeys = [];
       let allLogins = [];
       let siteLogins = [];
       if (portal.status === "connected") {
         [allPasskeys, allLogins] = await Promise.all([listPasskeys(portalUrl), listLogins(portalUrl)]);
+        portal = await checkPortal(portalUrl);
         sitePasskeys = tabHost ? allPasskeys.filter((p) => rpIdMatchesHost(p.rp_id, tabHost)) : allPasskeys;
         siteLogins = matchingLogins(allLogins, loginOrigin(tabUrl));
       }
@@ -608,6 +648,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: normalized.reason });
         return;
       }
+      const { portalUrl } = await readLocal();
+      if (portalUrl && normalized.origin !== portalUrl) await lock(portalUrl);
       await chrome.storage.local.set({ portalUrl: normalized.origin, lastResult: null });
       const portal = await checkPortal(normalized.origin);
       sendResponse({ ok: true, portalUrl: normalized.origin, portal });

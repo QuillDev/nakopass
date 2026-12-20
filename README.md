@@ -1,18 +1,24 @@
 # nakopass
 
-An independent password manager project. The Chrome client currently handles **passkeys** using the existing Nako Portal integration. The password storage library is separate and experimental. No password sync, autofill, account migration, or agent access to passwords is enabled.
+An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both currently handle **passkeys** using the existing Nako Portal integration. The password storage library is separate and experimental. No password sync, autofill, OS passkey provider, account migration, or agent access to passwords is enabled.
 
 ## Chrome
 
-Use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
+Run `bun run package:chrome` first to build `extension/rune/` (the WebAssembly UI bundle and fonts), then use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
 
 Connect the trusted Portal origin and sign in to Portal as owner. Search matches parts of a label, account or domain across the vault. Only matching sites can use a passkey. Select **New** to label and arm a save, or **Sign in** for a specific account, then start the action on that page. Chrome handles requests that require user verification. Cancel, expiry or leaving the document ends the choice.
 
 `extension/portal.js` handles Portal sessions, listing, saving, signing and removing passkeys. The browser supplies the existing session. The configured Portal receives new passkey material and remains the storage authority. No copy of the live vault is moved into this checkout. Signing out of Portal blocks subsequent vault operations.
 
+## Android
+
+Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emulator) with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script compiles `clients/` for Android, verifies `JNI_OnLoad`, and writes a locally signed preview APK to `dist/nakopass-<abi>.apk`.
+
+The Android app signs into your HTTPS Nako Portal via browser PKCE loopback handoff, stores the Portal session in Android Keystore, disables backup and screen capture (`FLAG_SECURE`), and lets you browse, search, refresh, and delete passkeys.
+
 ## Development
 
-Use Bun, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check` and `bun run package:chrome`. The archive in `dist/` contains only the unpacked Chrome client. No build or checkout of Portal is needed.
+Use Bun, Rust (`wasm32-unknown-unknown` and Android targets), `wasm-bindgen`, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check`, and `bun run package:all` (or `bun run package:chrome` / `bun run package:android` individually). The Chrome archive in `dist/` contains only the unpacked Chrome client. No local checkout of Portal is needed.
 
 To verify compatibility from the Portal server checkout, set `NAKOPASS_EXTENSION_DIR` to the absolute path of this checkout’s `extension` directory and run `bun test gateway/tests/passkey-extension.test.ts` in an isolated test environment. It uses a temporary Portal, vault and Chrome profiles. Do not use a live account for tests.
 

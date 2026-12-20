@@ -1,0 +1,31 @@
+use super::*;
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = nakopassCommand)]
+    async fn command(action: &str, value: &str) -> Result<JsValue, JsValue>;
+}
+
+pub(super) fn request(handle: AppHandle<State>, action: Action) {
+    let (kind, value) = match action {
+        Action::Refresh => ("refresh", String::new()),
+        Action::Connect(url) => ("connect", url),
+        Action::Login(url) => ("login", url),
+        Action::Use(name) => ("use", name),
+        Action::Save(label) => ("save", label),
+        Action::Cancel => ("cancel", String::new()),
+        Action::Remove(name) => ("remove", name),
+        Action::Disconnect => unreachable!(),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = match command(kind, &value).await {
+            Ok(json) => serde_json::from_str(&json.as_string().unwrap_or_default())
+                .map_err(|_| "Unexpected portal response".to_owned()),
+            Err(e) => Err(e
+                .as_string()
+                .unwrap_or_else(|| "Could not reach the extension".to_owned())),
+        };
+        handle.update(move |s, _| s.finish(result));
+    });
+}

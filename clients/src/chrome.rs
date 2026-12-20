@@ -18,6 +18,7 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         Action::Remove(name) => ("remove", name),
         Action::RevealLogin(id) => ("reveal_login", id),
         Action::Totp(id) => ("totp_login", id),
+        Action::FillLogin(id) => ("fill_login", id),
         Action::RemoveLogin(id) => ("remove_login", id),
         Action::OpenImport => ("open_import", String::new()),
         Action::Disconnect => unreachable!(),

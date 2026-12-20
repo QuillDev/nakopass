@@ -247,7 +247,7 @@ function registrationAccount(origin, host, publicKey) {
 async function offerPasskey(source, { publicKey, channel }) {
   const sender = source.sender;
   const origin = loginOrigin(sender.url);
-  const native = () => source.postMessage({ native: true });
+  const native = () => source.postMessage({ native: true, reason: "request" });
   if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return native();
   if (pendingPrompt) return source.postMessage({});
   if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128) return native();
@@ -258,32 +258,36 @@ async function offerPasskey(source, { publicKey, channel }) {
   pendingPrompt = request;
   request.deadline = setTimeout(() => finishPrompt(request, {}), 120000);
   source.onDisconnect.addListener(() => finishPrompt(request));
+  let reason = "portal";
+  const fallback = () => finishPrompt(request, { native: true, reason });
   try {
     request.portalUrl = (await readLocal()).portalUrl;
-    if (!await canProceed(request)) return finishPrompt(request, { native: true });
+    if (!await canProceed(request)) return fallback();
     const portalHost = new URL(request.portalUrl).hostname;
 
+    reason = "request";
     if (channel) {
       const armed = await consumeArm(request.tabId, channel, "assert");
       if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== host ||
-          (publicKey.rpId && publicKey.rpId !== host)) return finishPrompt(request, { native: true });
+          (publicKey.rpId && publicKey.rpId !== host)) return fallback();
       request.assertion = buildAssertPayload(armed, origin, { publicKey });
       request.assertion.rp_id = host;
       request.account = armed.passkeyAccount || armed.passkeyLabel;
     } else {
       request.account = registrationAccount(origin, host, publicKey);
-      if (!request.account) return finishPrompt(request, { native: true });
+      if (!request.account) return fallback();
       request.credentialId = crypto.getRandomValues(new Uint8Array(32));
     }
     if (request.assertion || publicKey.authenticatorSelection?.userVerification === "required") {
-      if (portalHost === host) return finishPrompt(request, { native: true });
+      reason = "verification";
+      if (portalHost === host) return fallback();
       const { ok, data } = await verificationOptions(request.portalUrl, {
         action: request.assertion ? "assert" : "save", origin, rp_id: host, challenge: publicKey.challenge,
         target: request.assertion?.name ?? toBase64(request.credentialId),
       });
       if (!ok || !data?.challenge_id || data.publicKey?.rpId !== portalHost ||
           data.publicKey.userVerification !== "required" || !data.publicKey.allowCredentials?.length) {
-        return finishPrompt(request, { native: true });
+        return fallback();
       }
       // Do not let unrelated response fields change the WebAuthn request.
       const { challenge, rpId, userVerification, allowCredentials, timeout } = data.publicKey;
@@ -291,13 +295,14 @@ async function offerPasskey(source, { publicKey, channel }) {
     }
     if (request.options && !await canProceed(request)) return finishPrompt(request, {});
     if (pendingPrompt !== request) return;
+    reason = "popup";
     request.ready = true;
     await chrome.action.openPopup({ windowId: request.windowId });
     setTimeout(() => {
       if (!request.popup) finishPrompt(request, {});
     }, 3000);
   } catch {
-    finishPrompt(request, { native: true });
+    fallback();
   }
 }
 

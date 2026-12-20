@@ -152,6 +152,8 @@ struct State {
     handle: AppHandle<Self>,
     logo: Pixels,
     vault: Vault,
+    #[cfg(target_arch = "wasm32")]
+    version: String,
     page: Page,
     revealed: Option<RevealedLogin>,
     show_password: bool,
@@ -175,6 +177,8 @@ impl State {
             handle,
             logo: Pixels::from_rgba(w, h, rgba),
             vault: Vault::default(),
+            #[cfg(target_arch = "wasm32")]
+            version: platform::version(),
             page: Page::List,
             revealed: None,
             show_password: false,
@@ -712,6 +716,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(title(k, "nakopass"))
         .child(el().grow(1.));
+    #[cfg(target_arch = "wasm32")]
+    if matches!(s.page, Page::List) {
+        let copied = s.copied == "Copied version";
+        header = header.child(
+            Button::new(format!("v{}", s.version))
+                .variant(Style::Ghost)
+                .icon(if copied { &icons::CHECK } else { &icons::COPY })
+                .on_press(|s: &mut State| s.copy_plain(s.version.clone(), "Copied version"))
+                .build(k),
+        );
+    }
     if let Some(version) = s.update_ready.clone() {
         header = header.child(
             Button::new("Update")

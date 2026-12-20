@@ -8,12 +8,47 @@ import {
   deletePasskey,
   listLogins,
   revealLogin,
+  saveLogin,
   getLoginTotp,
   deleteLogin,
   importBitwarden,
 } from "./portal.js";
 
 const LOGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const LOGINS_CACHE_TTL_MS = 15_000;
+const PENDING_SAVE_TTL_MS = 90_000;
+let loginsCache = { portalUrl: "", at: 0, logins: [] };
+const shortcutCycle = new Map();
+
+function invalidateLoginsCache() {
+  loginsCache = { portalUrl: "", at: 0, logins: [] };
+}
+
+async function getCachedLogins(portalUrl, force = false) {
+  const now = Date.now();
+  if (!force && loginsCache.portalUrl === portalUrl && now - loginsCache.at < LOGINS_CACHE_TTL_MS) {
+    return loginsCache.logins;
+  }
+  const logins = await listLogins(portalUrl);
+  loginsCache = { portalUrl, at: now, logins };
+  return logins;
+}
+
+function isAllowedAutofillUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: "Invalid page URL" };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "localhost" || host === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    return { ok: false, reason: "Autofill requires an HTTPS page (or localhost)" };
+  }
+  return { ok: true, url: parsed };
+}
 
 function extractHost(raw) {
   const clean = String(raw || "").trim().toLowerCase();
@@ -26,8 +61,14 @@ function extractHost(raw) {
   }
 }
 
+function isExactHostOnly(host) {
+  return host === "localhost" || IPV4_RE.test(host) || host.includes(":");
+}
+
 function baseDomain(host) {
-  const parts = host.replace(/^www\./, "").split(".").filter(Boolean);
+  const clean = host.replace(/^www\./, "");
+  if (isExactHostOnly(clean)) return clean;
+  const parts = clean.split(".").filter(Boolean);
   if (parts.length <= 2) return parts.join(".");
   const tail = parts.slice(-2).join(".");
   if (/^(?:co|com|org|net|gov|edu)\.[a-z]{2}$/.test(tail) && parts.length >= 3) {
@@ -38,10 +79,12 @@ function baseDomain(host) {
 
 function loginMatchesHost(uris, tabHost) {
   if (!tabHost || !Array.isArray(uris)) return false;
+  const exactOnly = isExactHostOnly(tabHost);
   const tabBase = baseDomain(tabHost);
   return uris.some((raw) => {
     const host = extractHost(raw);
     if (!host) return false;
+    if (exactOnly || isExactHostOnly(host)) return host === tabHost;
     return host === tabHost || tabHost.endsWith(`.${host}`) || host.endsWith(`.${tabHost}`) || baseDomain(host) === tabBase;
   });
 }
@@ -322,6 +365,7 @@ async function removeLogin(id, tabId) {
   if (!conn.ok) return conn;
   const res = await deleteLogin(conn.portalUrl, clean);
   if (!res.ok) return res;
+  invalidateLoginsCache();
   await chrome.storage.local.set({
     lastResult: { ok: true, message: res.data?.removed ? "Deleted login" : "Login already removed", at: Date.now(), tabId: tabId ?? null },
   });
@@ -334,6 +378,7 @@ async function runBitwardenImport(rawJson, tabId) {
   if (!conn.ok) return conn;
   const res = await importBitwarden(conn.portalUrl, rawJson);
   if (!res.ok) return res;
+  invalidateLoginsCache();
   const d = res.data || {};
   const totalLogins = (d.logins_imported || 0) + (d.logins_updated || 0);
   const totalPasskeys = (d.passkeys_imported || 0) + (d.passkeys_updated || 0);
@@ -341,6 +386,260 @@ async function runBitwardenImport(rawJson, tabId) {
     lastResult: { ok: true, message: `Imported ${totalLogins} logins and ${totalPasskeys} passkeys`, at: Date.now(), tabId: tabId ?? null },
   });
   return { ok: true, data: d };
+}
+
+async function sendFillToTab(tabId, payload) {
+  const sendTop = async () => {
+    try {
+      return await chrome.tabs.sendMessage(tabId, { type: "nako_apply_fill", ...payload }, { frameId: 0 });
+    } catch {
+      return null;
+    }
+  };
+  const sendSubframes = async () => {
+    try {
+      return await chrome.tabs.sendMessage(tabId, { type: "nako_apply_fill", subframesOnly: true, ...payload });
+    } catch {
+      return null;
+    }
+  };
+
+  let reply = await sendTop();
+  if (!reply) {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["autofill.js"] });
+      reply = await sendTop();
+    } catch {
+      return { ok: false, error: "Could not access login fields on this page" };
+    }
+  }
+  if (!reply?.filled) {
+    const subReply = await sendSubframes();
+    if (subReply?.filled || subReply?.copiedTotp) reply = subReply;
+  }
+  if (!reply?.filled && !reply?.copiedTotp) {
+    return { ok: false, error: "No visible login or OTP field found on this page" };
+  }
+  return { ok: true, filled: Boolean(reply.filled), copiedTotp: Boolean(reply.copiedTotp) };
+}
+
+async function handleAutofillCandidates(sender) {
+  const allowed = isAllowedAutofillUrl(sender.url || sender.tab?.url || "");
+  if (!allowed.ok) return { ok: false, logins: [] };
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return { ok: false, logins: [] };
+  const host = allowed.url.hostname.toLowerCase();
+  const all = await getCachedLogins(conn.portalUrl);
+  const matching = all
+    .filter((l) => loginMatchesHost(l.uris, host))
+    .map(({ id, label, username, has_password, has_totp }) => ({
+      id,
+      label,
+      username: username || null,
+      has_password: Boolean(has_password),
+      has_totp: Boolean(has_totp),
+    }));
+  return { ok: true, logins: matching };
+}
+
+async function handleInlineAutofillFill(msg, sender) {
+  const clean = String(msg.id || "").trim();
+  if (!LOGIN_ID_RE.test(clean)) return { ok: false, error: "Invalid login ID" };
+  const allowed = isAllowedAutofillUrl(sender.url || sender.tab?.url || "");
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return conn;
+
+  const host = allowed.url.hostname.toLowerCase();
+  const all = await getCachedLogins(conn.portalUrl);
+  const chosen = all.find((l) => l.id === clean);
+  if (!chosen || !loginMatchesHost(chosen.uris, host)) {
+    return { ok: false, error: "Login does not match this site" };
+  }
+  if (msg.mode === "totp") {
+    const totpRes = await getLoginTotp(conn.portalUrl, clean);
+    if (!totpRes.ok) return totpRes;
+    return { ok: true, totp: totpRes.data?.code || null };
+  }
+  const secretRes = await revealLogin(conn.portalUrl, clean);
+  if (!secretRes.ok) return secretRes;
+  const s = secretRes.data || {};
+  return {
+    ok: true,
+    username: s.username || "",
+    password: s.password || "",
+    totp: s.totp?.code || null,
+  };
+}
+
+async function handlePopupFill(msg) {
+  const clean = String(msg.id || "").trim();
+  if (!LOGIN_ID_RE.test(clean)) return { ok: false, error: "Invalid login ID" };
+  const tabId = typeof msg.tabId === "number" ? msg.tabId : null;
+  if (tabId === null) return { ok: false, error: "No active tab" };
+  const allowed = isAllowedAutofillUrl(msg.tabUrl || "");
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return conn;
+
+  const mode = msg.mode === "totp" ? "totp" : "login";
+  let payload;
+  if (mode === "totp") {
+    const totpRes = await getLoginTotp(conn.portalUrl, clean);
+    if (!totpRes.ok) return totpRes;
+    payload = { mode, totp: totpRes.data?.code || null };
+  } else {
+    const secretRes = await revealLogin(conn.portalUrl, clean);
+    if (!secretRes.ok) return secretRes;
+    const s = secretRes.data || {};
+    payload = {
+      mode,
+      username: s.username || "",
+      password: s.password || "",
+      totp: s.totp?.code || null,
+    };
+  }
+  const filled = await sendFillToTab(tabId, payload);
+  if (!filled.ok) return filled;
+  const note = filled.copiedTotp ? "Filled login (OTP copied)" : mode === "totp" ? "Filled OTP" : "Filled login";
+  await chrome.storage.local.set({ lastResult: { ok: true, message: note, at: Date.now(), tabId } });
+  return filled;
+}
+
+async function handleAutofillCheckSave(msg, sender) {
+  const tabId = sender.tab?.id;
+  if (typeof tabId !== "number") return { ok: false, shouldPrompt: false };
+  const allowed = isAllowedAutofillUrl(msg.url || sender.url || "");
+  if (!allowed.ok) return { ok: false, shouldPrompt: false };
+  const password = typeof msg.password === "string" ? msg.password : "";
+  const username = typeof msg.username === "string" ? msg.username.trim() : "";
+  if (!password) return { ok: true, shouldPrompt: false };
+
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return { ok: false, shouldPrompt: false };
+
+  const host = allowed.url.hostname.toLowerCase();
+  const all = await getCachedLogins(conn.portalUrl);
+  const siteMatches = all.filter((l) => loginMatchesHost(l.uris, host));
+  const existing = siteMatches.find((l) => {
+    const u = (l.username || "").trim().toLowerCase();
+    return username ? u === username.toLowerCase() : !u;
+  });
+
+  let existingNotes = null;
+  if (existing) {
+    const secretRes = await revealLogin(conn.portalUrl, existing.id);
+    if (secretRes.ok && secretRes.data?.password === password) {
+      return { ok: true, shouldPrompt: false };
+    }
+    existingNotes = secretRes.ok ? (secretRes.data?.notes ?? null) : null;
+  }
+
+  // Never overwrite an entry that holds a TOTP secret (POST /api/vault-logins replaces omitted fields).
+  const canUpdateInPlace = Boolean(existing && !existing.has_totp);
+  const pending = {
+    host,
+    origin: allowed.url.origin,
+    username,
+    password,
+    label: existing?.label || host,
+    existingId: canUpdateInPlace ? existing.id : null,
+    existingUris: canUpdateInPlace ? existing.uris : null,
+    existingFolder: canUpdateInPlace ? (existing.folder ?? null) : null,
+    existingNotes: canUpdateInPlace ? existingNotes : null,
+    at: Date.now(),
+  };
+  await chrome.storage.session.set({ [`pendingSave:${tabId}`]: pending });
+  const publicPending = { host: pending.host, username: pending.username, existingId: pending.existingId };
+  if (sender.frameId && sender.frameId !== 0) {
+    void chrome.tabs.sendMessage(tabId, { type: "nako_show_save_banner", pending: publicPending }, { frameId: 0 }).catch(() => undefined);
+  }
+  return { ok: true, shouldPrompt: true, pending: publicPending };
+}
+
+async function handleAutofillGetPendingSave(sender) {
+  const tabId = sender.tab?.id;
+  if (typeof tabId !== "number") return { ok: true, pending: null };
+  const allowed = isAllowedAutofillUrl(sender.url || sender.tab?.url || "");
+  if (!allowed.ok) return { ok: true, pending: null };
+  const key = `pendingSave:${tabId}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!stored || Date.now() - stored.at > PENDING_SAVE_TTL_MS) {
+    if (stored) await chrome.storage.session.remove(key);
+    return { ok: true, pending: null };
+  }
+  const currentHost = allowed.url.hostname.toLowerCase();
+  if (baseDomain(stored.host) !== baseDomain(currentHost)) {
+    return { ok: true, pending: null };
+  }
+  return { ok: true, pending: { host: stored.host, username: stored.username, existingId: stored.existingId } };
+}
+
+async function handleAutofillCommitSave(sender) {
+  const tabId = sender.tab?.id;
+  if (typeof tabId !== "number") return { ok: false, error: "Missing tab" };
+  const key = `pendingSave:${tabId}`;
+  const stored = (await chrome.storage.session.get(key))[key];
+  await chrome.storage.session.remove(key);
+  if (!stored || Date.now() - stored.at > PENDING_SAVE_TTL_MS) {
+    return { ok: false, error: "Save prompt expired" };
+  }
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) return conn;
+
+  const uris = Array.isArray(stored.existingUris) && stored.existingUris.length
+    ? (stored.existingUris.includes(stored.origin) ? stored.existingUris : [...stored.existingUris, stored.origin])
+    : [stored.origin];
+  const payload = {
+    ...(stored.existingId ? { id: stored.existingId } : {}),
+    label: stored.label || stored.host,
+    username: stored.username || null,
+    password: stored.password,
+    uris,
+    ...(stored.existingFolder !== undefined ? { folder: stored.existingFolder } : {}),
+    ...(stored.existingNotes !== undefined ? { notes: stored.existingNotes } : {}),
+  };
+  const res = await saveLogin(conn.portalUrl, payload);
+  if (!res.ok) return res;
+  invalidateLoginsCache();
+  return { ok: true, data: res.data };
+}
+
+async function handleAutofillShortcut() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url) return;
+  const allowed = isAllowedAutofillUrl(tab.url);
+  if (!allowed.ok) return;
+  const conn = await requireConnectedPortal();
+  if (!conn.ok) {
+    await setBadge(tab.id, "!", "#b45309", conn.error);
+    return;
+  }
+  const host = allowed.url.hostname.toLowerCase();
+  const all = await getCachedLogins(conn.portalUrl);
+  const matches = all.filter((l) => loginMatchesHost(l.uris, host));
+  if (!matches.length) {
+    await setBadge(tab.id, "0", "#71717a", `No saved logins for ${host}`);
+    setTimeout(() => void setBadge(tab.id, "", null), 2000);
+    return;
+  }
+  const cycleKey = `${tab.id}:${host}`;
+  const idx = (shortcutCycle.get(cycleKey) ?? 0) % matches.length;
+  shortcutCycle.set(cycleKey, idx + 1);
+  const chosen = matches[idx];
+  const secretRes = await revealLogin(conn.portalUrl, chosen.id);
+  if (!secretRes.ok) return;
+  const s = secretRes.data || {};
+  const res = await sendFillToTab(tab.id, {
+    mode: "login",
+    username: s.username || "",
+    password: s.password || "",
+    totp: s.totp?.code || null,
+  });
+  if (res.ok) {
+    await setBadge(tab.id, "OK", "#16a34a", res.copiedTotp ? "Filled login (OTP copied)" : "Filled login");
+    setTimeout(() => void setBadge(tab.id, "", null), 2500);
+  }
 }
 
 async function removePasskey(name, tabId) {
@@ -370,8 +669,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (Number.isInteger(tabId)) void disarmTab(tabId, { notice: EXPIRED });
 });
 
+chrome.commands.onCommand.addListener((command) => {
+  if (command === "autofill-login") void handleAutofillShortcut();
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void chrome.storage.session.remove(`notice:${tabId}`);
+  void chrome.storage.session.remove([`notice:${tabId}`, `pendingSave:${tabId}`]);
+  for (const key of shortcutCycle.keys()) {
+    if (key.startsWith(`${tabId}:`)) shortcutCycle.delete(key);
+  }
   void disarmTab(tabId, { clearBadge: false });
 });
 
@@ -421,7 +727,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tabId = typeof msg.tabId === "number" ? msg.tabId : null;
       const tabUrl = typeof msg.tabUrl === "string" ? msg.tabUrl : "";
       const allowed = isAllowedPasskeyUrl(tabUrl);
-      const tabHost = allowed.ok ? allowed.url.hostname.toLowerCase() : null;
+      const autofillAllowed = isAllowedAutofillUrl(tabUrl);
+      const tabHost = allowed.ok
+        ? allowed.url.hostname.toLowerCase()
+        : autofillAllowed.ok
+          ? autofillAllowed.url.hostname.toLowerCase()
+          : null;
 
       let armed = null;
       if (tabId !== null) {
@@ -440,9 +751,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let allLogins = [];
       let siteLogins = [];
       if (portal.status === "connected") {
-        [allPasskeys, allLogins] = await Promise.all([listPasskeys(portalUrl), listLogins(portalUrl)]);
-        sitePasskeys = tabHost ? allPasskeys.filter((p) => rpIdMatchesHost(p.rp_id, tabHost)) : allPasskeys;
-        siteLogins = tabHost ? allLogins.filter((l) => loginMatchesHost(l.uris, tabHost)) : allLogins;
+        [allPasskeys, allLogins] = await Promise.all([listPasskeys(portalUrl), getCachedLogins(portalUrl, true)]);
+        sitePasskeys = allowed.ok && tabHost ? allPasskeys.filter((p) => rpIdMatchesHost(p.rp_id, tabHost)) : [];
+        siteLogins = autofillAllowed.ok && tabHost ? allLogins.filter((l) => loginMatchesHost(l.uris, tabHost)) : [];
       }
 
       const key = `notice:${tabId}`;
@@ -458,6 +769,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         lastResult: lastResult?.tabId === tabId ? lastResult : null,
         armed,
         tabAllowed: allowed.ok,
+        autofillAllowed: autofillAllowed.ok,
         tabReason: allowed.ok ? null : allowed.reason,
         tabHost,
         portal,
@@ -477,6 +789,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, error: normalized.reason });
         return;
       }
+      invalidateLoginsCache();
       await chrome.storage.local.set({ portalUrl: normalized.origin, lastResult: null });
       const portal = await checkPortal(normalized.origin);
       sendResponse({ ok: true, portalUrl: normalized.origin, portal });
@@ -533,6 +846,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "import_bitwarden") {
     runBitwardenImport(msg.json, msg.tabId).then(sendResponse);
     return true;
+  }
+
+  if (msg.type === "autofill_candidates") {
+    handleAutofillCandidates(sender).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "autofill_fill") {
+    handleInlineAutofillFill(msg, sender).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "fill_login") {
+    handlePopupFill(msg).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "autofill_check_save") {
+    handleAutofillCheckSave(msg, sender).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "autofill_get_pending_save") {
+    handleAutofillGetPendingSave(sender).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "autofill_commit_save") {
+    handleAutofillCommitSave(sender).then(sendResponse);
+    return true;
+  }
+
+  if (msg.type === "autofill_dismiss_save") {
+    const tabId = sender.tab?.id;
+    if (typeof tabId === "number") {
+      chrome.storage.session.remove(`pendingSave:${tabId}`).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    sendResponse({ ok: true });
+    return false;
   }
 
   return false;

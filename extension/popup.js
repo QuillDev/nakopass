@@ -29,12 +29,14 @@ async function snapshot() {
   }
   return {
     origin: state.portalUrl || "", connected, message, needs_login: signIn,
-    site: state.tabAllowed ? state.tabHost : null, label: state.defaultLabel || "nako agent", armed: pending,
+    site: state.tabAllowed ? state.tabHost : null,
+    autofill_site: state.autofillAllowed ? state.tabHost : null,
+    label: state.defaultLabel || "nako agent", armed: pending,
     keys: allPasskeys.map(({ name, rp_id, label, account }) => ({
       name, rp_id, label, account, here: state.tabAllowed && localKeys.has(name),
     })),
     logins: allLogins.map(({ id, label, username, uris, folder, has_password, has_totp, has_notes }) => ({
-      id, label, username, uris, folder, has_password, has_totp, has_notes, here: state.tabAllowed && localLogins.has(id),
+      id, label, username, uris, folder, has_password, has_totp, has_notes, here: state.autofillAllowed && localLogins.has(id),
     })),
   };
 }
@@ -47,6 +49,16 @@ async function command(action, value) {
   if (action === "totp_login") {
     const res = await send({ type: "totp_login", id: value });
     return JSON.stringify({ kind: "totp", id: value, totp: res.data });
+  }
+  if (action === "fill_login") {
+    await send({ type: "fill_login", id: value, mode: "login" });
+    window.close();
+    return JSON.stringify({ kind: "vault", vault: await snapshot() });
+  }
+  if (action === "fill_totp") {
+    await send({ type: "fill_login", id: value, mode: "totp" });
+    window.close();
+    return JSON.stringify({ kind: "vault", vault: await snapshot() });
   }
   switch (action) {
     case "connect": {

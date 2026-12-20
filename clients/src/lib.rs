@@ -103,6 +103,7 @@ struct Vault {
     origin: String,
     connected: bool,
     site: Option<String>,
+    autofill_site: Option<String>,
     keys: Vec<Passkey>,
     logins: Vec<Login>,
     label: String,
@@ -142,6 +143,8 @@ enum Action {
     Login(String),
     RevealLogin(String),
     Totp(String),
+    FillLogin(String),
+    FillTotp(String),
     RemoveLogin(String),
     OpenImport,
 }
@@ -348,8 +351,9 @@ fn login_details(k: &Kit, l: &Login, show_site: bool) -> El {
 }
 fn list(s: &State, k: &Kit) -> El {
     let v = &s.vault;
+    let current_site = v.site.as_deref().or(v.autofill_site.as_deref());
     let query = s.query.text.trim().to_lowercase();
-    let global = s.all || v.site.is_none() || !query.is_empty();
+    let global = s.all || current_site.is_none() || !query.is_empty();
     let mut field = TextInput::new("search", &s.query)
         .width(None)
         .leading_icon(&icons::SEARCH)
@@ -373,12 +377,12 @@ fn list(s: &State, k: &Kit) -> El {
             if global {
                 "All items"
             } else {
-                v.site.as_deref().unwrap_or_default()
+                current_site.unwrap_or_default()
             },
         ))
         .child(el().grow(1.));
     let has_other = v.keys.iter().any(|p| !p.here) || v.logins.iter().any(|l| !l.here);
-    if v.site.is_some() && query.is_empty() && (s.all || has_other) {
+    if current_site.is_some() && query.is_empty() && (s.all || has_other) {
         heading = heading.child(action(
             k,
             if s.all { "This site" } else { "All items" },
@@ -436,17 +440,23 @@ fn list(s: &State, k: &Kit) -> El {
             &icons::CLOCK
         };
         let open_id = id.clone();
-        let item = row()
+        let mut item = row()
             .key(format!("login-{id}"))
             .w_full()
             .min_h(58.)
             .gap(9.)
             .center_y()
             .child(icon(glyph, 18.).color(k.c.icon_muted))
-            .child(login_details(k, l, global))
-            .child(action(k, "Open", Style::Neutral, move |s| {
-                s.open_login(open_id.clone())
+            .child(login_details(k, l, global));
+        if l.here && v.autofill_site.is_some() {
+            let fill_id = id.clone();
+            item = item.child(action(k, "Fill", Style::Neutral, move |s| {
+                s.run(Action::FillLogin(fill_id.clone()))
             }));
+        }
+        let item = item.child(action(k, "Open", Style::Ghost, move |s| {
+            s.open_login(open_id.clone())
+        }));
         results = results.child(item);
     }
     if empty {
@@ -650,20 +660,30 @@ fn login_detail(s: &State, k: &Kit, id: &str) -> El {
         body = body.child(muted(k, "Loading login…"));
     }
     let del_id = id.to_owned();
+    let mut footer = row().justify_end().gap(8.);
+    if s.vault.autofill_site.is_some() {
+        let fill_id = id.to_owned();
+        if meta.has_totp {
+            let otp_id = id.to_owned();
+            footer = footer.child(action(k, "Fill OTP", Style::Neutral, move |s| {
+                s.run(Action::FillTotp(otp_id.clone()))
+            }));
+        }
+        footer = footer.child(action(k, "Fill", Style::Submit, move |s| {
+            s.run(Action::FillLogin(fill_id.clone()))
+        }));
+    }
+    footer = footer
+        .child(action(k, "Back", Style::Ghost, State::back))
+        .child(action(k, "Delete", Style::Danger, move |s| {
+            s.page = Page::RemoveLogin(del_id.clone())
+        }));
     col()
         .grow(1.)
         .min_h(0.)
         .gap(10.)
         .child(body)
-        .child(
-            row()
-                .justify_end()
-                .gap(8.)
-                .child(action(k, "Back", Style::Ghost, State::back))
-                .child(action(k, "Delete", Style::Danger, move |s| {
-                    s.page = Page::RemoveLogin(del_id.clone())
-                })),
-        )
+        .child(footer)
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = &nako_kit(cx.env().system_dark);
@@ -853,24 +873,27 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     page = page.child(content);
     if !s.busy && !v.origin.is_empty() && v.armed.is_none() && matches!(s.page, Page::List) {
-        page = page.child(
-            row()
-                .center_y()
-                .gap(8.)
-                .child(
-                    text(v.origin.trim_start_matches("https://"))
-                        .font(k.ty.text_small)
-                        .color(k.c.text_muted)
-                        .min_w(0.)
-                        .grow(1.)
-                        .truncate(),
-                )
-                .child(if cfg!(target_os = "android") {
-                    action(k, "Disconnect", Style::Ghost, |s| s.run(Action::Disconnect))
-                } else {
-                    action(k, "Change portal", Style::Ghost, |s| s.page = Page::Connect)
-                }),
+        let mut foot = row().center_y().gap(8.).child(
+            text(v.origin.trim_start_matches("https://"))
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .min_w(0.)
+                .grow(1.)
+                .truncate(),
         );
+        if cfg!(target_os = "android") && !platform::autofill_enabled() {
+            foot = foot.child(action(k, "Enable autofill", Style::Neutral, |s| {
+                if let Err(err) = platform::enable_autofill() {
+                    s.error = err;
+                }
+            }));
+        }
+        foot = foot.child(if cfg!(target_os = "android") {
+            action(k, "Disconnect", Style::Ghost, |s| s.run(Action::Disconnect))
+        } else {
+            action(k, "Change portal", Style::Ghost, |s| s.page = Page::Connect)
+        });
+        page = page.child(foot);
     }
     rune_kit::root(page, vec![])
 }

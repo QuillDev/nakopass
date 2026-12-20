@@ -92,6 +92,17 @@ pub(super) fn install_update(version: &str) -> Result<(), String> {
         .map_err(|_| "Could not start the Android installer.".to_owned())
 }
 
+pub(super) fn autofill_enabled() -> bool {
+    std::fs::read_to_string(std::env::temp_dir().join("autofill.enabled"))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(true)
+}
+
+pub(super) fn enable_autofill() -> Result<(), String> {
+    std::fs::write(std::env::temp_dir().join("autofill.request"), "1")
+        .map_err(|_| "Could not open Android autofill settings.".to_owned())
+}
+
 pub(super) fn request(handle: AppHandle<State>, action: Action) {
     let resets_vault = !matches!(action, Action::RevealLogin(_) | Action::Totp(_));
     std::thread::spawn(move || {
@@ -112,6 +123,9 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
 }
 
 async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'static str> {
+    if matches!(action, Action::FillLogin(_) | Action::FillTotp(_)) {
+        return Err("Autofill runs from Android system suggestions.");
+    }
     let store = Credentials::system();
     if matches!(action, Action::Disconnect) {
         store.delete(SERVICE).map_err(|_| STORAGE)?;

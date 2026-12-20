@@ -9,6 +9,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.FileObserver
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.widget.Toast
 import java.io.File
 import java.io.FileNotFoundException
@@ -20,6 +21,18 @@ private val updateUri = Uri.parse("content://bot.nako.pass.update/update.apk")
 @Suppress("DEPRECATION")
 class AppUpdate(private val activity: Activity) : FileObserver(activity.cacheDir.path, CLOSE_WRITE) {
     override fun onEvent(event: Int, path: String?) {
+        if (path == "autofill.request") {
+            File(activity.cacheDir, path).delete()
+            activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
+                val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE)
+                    .setData(Uri.parse("package:${activity.packageName}"))
+                runCatching { activity.startActivity(intent) }.onFailure {
+                    Toast.makeText(activity, "Open Android Settings to enable autofill", Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         if (path != "install.request") return
         val request = File(activity.cacheDir, path)
         val version = runCatching { request.readText() }.getOrNull()?.trim() ?: return

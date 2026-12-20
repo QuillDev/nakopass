@@ -18,6 +18,8 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         Action::Remove(name) => ("remove", name),
         Action::RevealLogin(id) => ("reveal_login", id),
         Action::Totp(id) => ("totp_login", id),
+        Action::FillLogin(id) => ("fill_login", id),
+        Action::FillTotp(id) => ("fill_totp", id),
         Action::RemoveLogin(id) => ("remove_login", id),
         Action::OpenImport => ("open_import", String::new()),
         Action::Disconnect => unreachable!(),
@@ -37,5 +39,13 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
 pub(super) fn check_update(_handle: AppHandle<State>) {}
 
 pub(super) fn install_update(_version: &str) -> Result<(), String> {
+    Ok(())
+}
+
+pub(super) fn autofill_enabled() -> bool {
+    true
+}
+
+pub(super) fn enable_autofill() -> Result<(), String> {
     Ok(())
 }

@@ -108,6 +108,10 @@ export function revealLogin(url, id) {
   return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/secret`, {});
 }
 
+export function saveLogin(url, payload) {
+  return portalPost(url, "/api/vault-logins", payload);
+}
+
 export function getLoginTotp(url, id) {
   return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/totp`, {});
 }

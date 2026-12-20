@@ -25,15 +25,49 @@
     "activeTab",
     "scripting",
     "storage",
-    "alarms"
+    "alarms",
+    "clipboardWrite"
   ],
   "host_permissions": [
+    "https://*/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
-  "optional_host_permissions": [
-    "https://*/*"
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "autofill.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/icon-48.png"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "use_dynamic_url": true
+    }
+  ],
+  "commands": {
+    "autofill-login": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L"
+      },
+      "description": "Fill matching login on this page"
+    }
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"

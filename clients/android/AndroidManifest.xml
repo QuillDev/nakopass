@@ -13,6 +13,20 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <activity android:name=".AutofillAuthActivity"
+        android:exported="false"
+        android:excludeFromRecents="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:windowSoftInputMode="adjustResize" />
+    <service android:name=".NakopassAutofillService"
+        android:label="nakopass"
+        android:permission="android.permission.BIND_AUTOFILL_SERVICE"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.service.autofill.AutofillService" />
+      </intent-filter>
+      <meta-data android:name="android.autofill" android:resource="@xml/autofill_service" />
+    </service>
     <provider
         android:name=".UpdateProvider"
         android:authorities="bot.nako.pass.update"

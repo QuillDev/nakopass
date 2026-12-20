@@ -286,12 +286,12 @@
       if (msg.ok && msg.publicResponse) {
         entry.resolve(msg.publicResponse);
       } else {
-        entry.reject(new DOMException(msg.error || "Nako Passkeys request failed", "NotAllowedError"));
+        entry.reject(new DOMException(msg.error || "nakopass request failed", "NotAllowedError"));
       }
     };
     onDisarm = () => {
       for (const [, entry] of pending) {
-        entry.reject(new DOMException("Nako Passkeys was disarmed", "AbortError"));
+        entry.reject(new DOMException("nakopass was disarmed", "AbortError"));
       }
       pending.clear();
       disarmLocal();

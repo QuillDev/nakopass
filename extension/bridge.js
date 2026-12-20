@@ -45,7 +45,7 @@
       const action = payload.action === "get" ? "get" : "create";
       if ((mode === "create" && action !== "create") || (mode === "assert" && action !== "get")) {
         window.dispatchEvent(new CustomEvent(`${channel}:res`, {
-          detail: JSON.stringify({ reqId, ok: false, error: "Nako Passkeys mode mismatch" }),
+          detail: JSON.stringify({ reqId, ok: false, error: "nakopass mode mismatch" }),
         }));
         return;
       }
@@ -62,7 +62,7 @@
           const err = chrome.runtime.lastError;
           const result = err
             ? { reqId, ok: false, error: err.message || "Extension unavailable" }
-            : { reqId, ...(reply || { ok: false, error: "No response from Nako Passkeys" }) };
+            : { reqId, ...(reply || { ok: false, error: "No response from nakopass" }) };
           window.dispatchEvent(new CustomEvent(`${channel}:res`, { detail: JSON.stringify(result) }));
           if (activeChannel === channel) teardown();
         },

@@ -1,10 +1,11 @@
-/** MV3 background service worker for Nako Passkeys (click-to-arm passkey saver & browser sign-in). */
+/** MV3 background service worker for nakopass (click-to-arm passkey saver & browser sign-in). */
 import { createPasskeyCredential, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
+import { checkPortal, listPasskeys, savePasskey, assertPasskey, deletePasskey } from "./portal.js";
 
 const ARM_TTL_MS = 3 * 60 * 1000;
 const DISARM_ALARM_PREFIX = "nako-disarm-";
-const EXPIRED = "No passkey request reached Nako in 3 minutes. Try again on the passkey page.";
-const NAVIGATED = "The previous page closed before Nako received a request. Select the passkey action again on this page.";
+const EXPIRED = "No passkey request reached nakopass in 3 minutes. Try again on the passkey page.";
+const NAVIGATED = "The previous page closed before nakopass received a request. Select the passkey action again on this page.";
 
 async function readLocal() {
   return chrome.storage.local.get({
@@ -23,7 +24,7 @@ async function writeArmedTabs(armedTabs) {
   await chrome.storage.session.set({ armedTabs });
 }
 
-async function setBadge(tabId, text, color, title = "Nako Passkeys") {
+async function setBadge(tabId, text, color, title = "nakopass") {
   try {
     await chrome.action.setBadgeText({ tabId, text });
     await chrome.action.setTitle({ tabId, title });
@@ -56,83 +57,6 @@ async function disarmTab(tabId, { clearBadge = true, notice, channel } = {}) {
   }
 }
 
-async function hasPortalPermission(portalOrigin) {
-  try {
-    return await chrome.permissions.contains({ origins: [`${portalOrigin}/*`] });
-  } catch {
-    return false;
-  }
-}
-
-async function checkPortal(portalUrl) {
-  if (!portalUrl) return { status: "unconfigured" };
-  const permitted = await hasPortalPermission(portalUrl);
-  if (!permitted) return { status: "permission_required", portalUrl };
-
-  try {
-    const res = await fetch(`${portalUrl}/api/me`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "error",
-      cache: "no-store",
-    });
-    if (!res.ok) return { status: "error", message: `Portal returned HTTP ${res.status}` };
-    const me = await res.json();
-    if (!me || typeof me !== "object") return { status: "error", message: "Unexpected reply from Portal" };
-    if (!me.signed_in) {
-      if (typeof me.origin === "string" && me.origin && me.origin !== portalUrl) {
-        return { status: "wrong_origin", portalUrl, message: `This Portal lives at ${me.origin}. Click Change and use that URL.` };
-      }
-      return { status: "signed_out", portalUrl };
-    }
-    if (me.role !== "owner") return { status: "not_owner", message: "Sign in as the Nako owner to use Nako Passkeys" };
-    if (!me.connected) return { status: "offline", message: "Nako agent is offline right now" };
-    return { status: "connected", portalUrl: me.origin || portalUrl };
-  } catch {
-    return { status: "unreachable", message: `Could not reach ${portalUrl}` };
-  }
-}
-
-async function listPasskeys(portalUrl) {
-  try {
-    const res = await fetch(`${portalUrl}/api/agent-passkeys`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "error",
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
-}
-
-async function portalPost(portalUrl, path, payload) {
-  let res;
-  try {
-    res = await fetch(`${portalUrl}${path}`, {
-      method: "POST",
-      credentials: "include",
-      redirect: "error",
-      headers: {
-        ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
-        "X-Nako-Extension": "1",
-      },
-      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
-    });
-  } catch {
-    return { ok: false, error: `Could not reach Nako Portal at ${portalUrl}` };
-  }
-  const body = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = body && typeof body.error === "string" ? body.error : `Portal returned HTTP ${res.status}`;
-    return { ok: false, error: res.status === 401 ? "Sign in to Nako Portal and try again" : detail };
-  }
-  return { ok: true, data: body };
-}
-
 async function installPasskeyHandler(tabId, channel, armMode) {
   const target = { tabId };
 
@@ -150,7 +74,7 @@ async function installPasskeyHandler(tabId, channel, armMode) {
     func: (ch, m) => globalThis[Symbol.for("nako.pk.hook.init")]?.(ch, m),
     args: [channel, armMode],
   });
-  if (hook?.result !== true) throw new Error("Nako couldn’t take the next passkey request on this page.");
+  if (hook?.result !== true) throw new Error("nakopass couldn’t take the next passkey request on this page.");
 }
 
 async function armTab(tabId, tabUrl, { mode = "create", label, passkeyName } = {}) {
@@ -254,7 +178,7 @@ async function handleWebAuthnCreate(msg, sender) {
   if (typeof tabId !== "number") return { ok: false, error: "Missing tab context" };
 
   const armed = await consumeArm(tabId, msg.channel, "create");
-  if (!armed) return { ok: false, error: "Nako Passkeys is not armed to save on this tab" };
+  if (!armed) return { ok: false, error: "nakopass is not armed to save on this tab" };
 
   const allowed = isAllowedPasskeyUrl(sender.url || sender.tab?.url || "");
   if (!allowed.ok) return recordFailure(tabId, allowed.reason);
@@ -277,14 +201,14 @@ async function handleWebAuthnCreate(msg, sender) {
     return recordFailure(tabId, err instanceof Error ? err.message : "Could not create passkey");
   }
 
-  const savedRes = await portalPost(portalUrl, "/api/agent-passkeys", created.vaultPayload);
+  const savedRes = await savePasskey(portalUrl, created.vaultPayload);
   if (!savedRes.ok) return recordFailure(tabId, savedRes.error);
 
   const saved = savedRes.data;
   const who = saved?.account ? ` (${saved.account})` : "";
   await recordSuccess(tabId, `Saved ${saved?.rp_id || allowed.url.hostname}${who}`, saved);
 
-  // Return ONLY the public WebAuthn response to the page; private_key never leaves this worker.
+  // Return ONLY the public WebAuthn response to the page; the private key goes only to the configured vault.
   return { ok: true, publicResponse: created.publicResponse, passkey: saved };
 }
 
@@ -308,7 +232,7 @@ async function handleWebAuthnGet(msg, sender) {
   if (typeof tabId !== "number") return { ok: false, error: "Missing tab context" };
 
   const armed = await consumeArm(tabId, msg.channel, "assert");
-  if (!armed) return { ok: false, error: "Nako Passkeys is not armed to sign in on this tab" };
+  if (!armed) return { ok: false, error: "nakopass is not armed to sign in on this tab" };
 
   const allowed = isAllowedPasskeyUrl(sender.url || sender.tab?.url || "");
   if (!allowed.ok) return recordFailure(tabId, allowed.reason);
@@ -318,7 +242,7 @@ async function handleWebAuthnGet(msg, sender) {
     return recordFailure(tabId, "Site or Portal changed. Select the passkey action again.");
   }
 
-  const assertedRes = await portalPost(portalUrl, "/api/agent-passkeys/assert", buildAssertPayload(armed, allowed.url.origin, msg));
+  const assertedRes = await assertPasskey(portalUrl, buildAssertPayload(armed, allowed.url.origin, msg));
   if (!assertedRes.ok) return recordFailure(tabId, assertedRes.error);
 
   const data = assertedRes.data;
@@ -346,7 +270,7 @@ async function removePasskey(name, tabId) {
   if (portal.status !== "connected") {
     return { ok: false, error: portal.message || "Connect your Nako Portal first" };
   }
-  const res = await portalPost(portalUrl, `/api/agent-passkeys/${encodeURIComponent(clean)}/remove`);
+  const res = await deletePasskey(portalUrl, clean);
   if (!res.ok) return res;
   if (typeof tabId === "number") {
     await chrome.storage.session.remove(`notice:${tabId}`);
@@ -392,8 +316,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (typeof tabId !== "number") return false;
     consumeArm(tabId, msg.channel, msg.mode).then(async armed => {
       if (armed) {
-        const outcome = armed.mode === "create" ? "Nako didn’t save this passkey." : "Nako didn’t sign you in.";
-        await showNotice(tabId, `${outcome} The site requires verification, so Nako handed the request back to your browser.`);
+        const outcome = armed.mode === "create" ? "nakopass didn’t save this passkey." : "nakopass didn’t sign you in.";
+        await showNotice(tabId, `${outcome} The site requires verification, so nakopass handed the request back to your browser.`);
       }
       return sendResponse({ ok: true });
     });

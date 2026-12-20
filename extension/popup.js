@@ -1,4 +1,4 @@
-/** Popup controller for Nako Passkeys. */
+/** Popup controller for nakopass. */
 import { normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
 
 const $ = (id) => document.getElementById(id);
@@ -16,6 +16,10 @@ const els = {
   signinBtn: $("signin-btn"),
   retryBtn: $("retry-btn"),
   portal: $("portal"),
+  search: $("search"),
+  searchRow: $("search-row"),
+  empty: $("empty"),
+  newBtn: $("new-btn"),
   siteRow: $("site-row"),
   saveRow: $("save-row"),
   labelInput: $("label-input"),
@@ -36,11 +40,12 @@ let currentTab = null;
 let currentState = null;
 let editingPortal = false;
 let showAll = false;
+let adding = false;
 let confirmingDelete = null;
 
 function showView(name) {
   els.portal.classList.toggle("hidden", name === "setup");
-  els.toggleAllBtn.classList.add("hidden");
+  els.newBtn.classList.add("hidden");
   els.viewSetup.classList.toggle("hidden", name !== "setup");
   els.viewAuth.classList.toggle("hidden", name !== "auth");
   els.viewMain.classList.toggle("hidden", name !== "main");
@@ -106,13 +111,18 @@ async function deletePasskey(item) {
 function renderPasskeyRow(item, { showHost, canSignIn }) {
   const row = $("passkey-row").content.firstElementChild.cloneNode(true);
   const account = item.account || item.rp_id;
-  const label = showHost && item.account ? `${item.rp_id} · ${item.label}` : item.label;
-  row.querySelector(".pk-acct").textContent = account;
-  row.querySelector(".muted").textContent = label;
-  row.querySelector(".pk-info").title = `${account} · ${label}`;
+  const title = item.label || account;
+  const detail = showHost && item.account ? `${item.account} · ${item.rp_id}` : account;
+  const initial = row.querySelector(".initial");
+  initial.textContent = Array.from(title)[0]?.toUpperCase() || "?";
+  initial.dataset.color = String(title.charCodeAt(0) % 3);
+  row.querySelector(".pk-acct").textContent = title;
+  row.querySelector(".muted").textContent = detail;
+  row.querySelector(".pk-info").title = `${title} · ${detail}`;
 
   const useBtn = row.querySelector(".primary");
-  useBtn.hidden = !canSignIn;
+  useBtn.hidden = !canSignIn || confirmingDelete === item.name;
+  useBtn.setAttribute("aria-label", `Sign in as ${account} on ${item.rp_id}`);
   useBtn.addEventListener("click", () => { void armSignIn(item); });
 
   const delBtn = row.querySelector(".del");
@@ -120,8 +130,16 @@ function renderPasskeyRow(item, { showHost, canSignIn }) {
   if (isConfirm) {
     delBtn.classList.add("confirm");
     delBtn.textContent = "Delete";
+    const cancel = document.createElement("button");
+    cancel.className = "link";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => {
+      confirmingDelete = null;
+      renderPasskeys(currentState);
+    });
+    delBtn.before(cancel);
   }
-  delBtn.title = `${isConfirm ? "Confirm deletion of" : "Delete"} ${account} from Nako`;
+  delBtn.title = `${isConfirm ? "Confirm deletion of" : "Delete"} ${account} from nakopass`;
   delBtn.setAttribute("aria-label", delBtn.title);
   delBtn.addEventListener("click", () => { void deletePasskey(item); });
   return row;
@@ -129,26 +147,26 @@ function renderPasskeyRow(item, { showHost, canSignIn }) {
 
 function renderPasskeys(state) {
   els.passkeysList.replaceChildren();
-  if (state.armed) {
-    showAll = false;
-    els.passkeysList.classList.add("hidden");
+  const browsing = !state.armed && !adding;
+  const query = els.search.value.trim().toLowerCase();
+  const all = state.allPasskeys;
+  const site = state.sitePasskeys;
+  const showHost = Boolean(query || showAll || !state.tabAllowed);
+  els.searchRow.hidden = !browsing || !all.length;
+  els.toggleAllBtn.hidden = !browsing || !state.tabAllowed || Boolean(query) || (!showAll && all.length === site.length);
+  els.toggleAllBtn.textContent = showAll ? "This site" : "All passkeys";
+  els.siteRow.textContent = browsing && showHost ? "All passkeys" : state.tabHost;
+  els.empty.classList.add("hidden");
+  els.passkeysList.classList.add("hidden");
+  if (!browsing) return;
+
+  const items = showHost ? all.filter((item) => [item.label, item.account, item.rp_id]
+    .some((field) => field?.toLowerCase().includes(query))) : site;
+  if (!items.length) {
+    els.empty.textContent = query ? "No matching passkeys" : state.tabAllowed ? "No passkeys for this site" : "No saved passkeys";
+    els.empty.classList.remove("hidden");
     return;
   }
-  const all = Array.isArray(state.allPasskeys) ? state.allPasskeys : [];
-  const site = Array.isArray(state.sitePasskeys) ? state.sitePasskeys : [];
-  const canToggle = Boolean(state.tabAllowed && all.length > site.length);
-  if (!canToggle) showAll = false;
-
-  els.toggleAllBtn.classList.toggle("hidden", !canToggle);
-  if (canToggle) els.toggleAllBtn.textContent = showAll ? "This site" : "All passkeys";
-
-  const showHost = showAll || !state.tabAllowed;
-  const items = showHost ? all : site;
-  if (items.length === 0) {
-    els.passkeysList.classList.add("hidden");
-    return;
-  }
-
   for (const item of items) {
     const canSignIn = Boolean(state.tabAllowed && state.tabHost && rpIdMatchesHost(item.rp_id, state.tabHost));
     els.passkeysList.append(renderPasskeyRow(item, { showHost, canSignIn }));
@@ -185,11 +203,13 @@ function renderMain(state) {
   if (!els.labelInput.value) els.labelInput.value = state.defaultLabel || "nako agent";
 
   const isArmed = Boolean(state.armed);
+  if (isArmed || !state.tabAllowed) adding = false;
   renderPasskeys(state);
-  els.siteRow.textContent = showAll ? "All passkeys" : state.tabHost || state.tabReason;
-  els.siteRow.classList.toggle("unavailable", !state.tabAllowed);
-  els.saveRow.classList.toggle("hidden", !state.tabAllowed || isArmed || showAll);
-  els.armBtn.classList.toggle("primary", !state.sitePasskeys.length);
+  els.newBtn.classList.toggle("hidden", !state.tabAllowed || isArmed);
+  els.newBtn.classList.toggle("primary", !adding);
+  els.newBtn.querySelector("svg").classList.toggle("hidden", adding);
+  els.newBtn.querySelector("span").textContent = adding ? "Cancel" : "New";
+  els.saveRow.classList.toggle("hidden", !adding);
   els.armed.classList.toggle("hidden", !isArmed);
   if (isArmed) {
     const signIn = state.armed.mode === "assert";
@@ -203,7 +223,7 @@ function renderMain(state) {
   }
 
   const recent = state.notice ?? state.lastResult;
-  if (recent && !isArmed && Date.now() - recent.at < 5 * 60 * 1000) {
+  if (recent && !isArmed && !adding && !els.search.value && Date.now() - recent.at < 5 * 60 * 1000) {
     els.statusMsg.textContent = recent.message;
     els.statusMsg.className = state.notice ? "msg" : `msg ${recent.ok ? "ok" : "error"}`;
     els.statusMsg.classList.remove("hidden");
@@ -257,6 +277,9 @@ els.connectBtn.addEventListener("click", async () => {
       return;
     }
     editingPortal = false;
+    adding = false;
+    showAll = false;
+    els.search.value = "";
     await refresh();
   } finally {
     els.connectBtn.disabled = false;
@@ -280,6 +303,23 @@ els.changePortalBtn.addEventListener("click", () => {
   els.portalInput.value = currentState?.portalUrl || "";
   if (currentState) render(currentState);
   els.portalInput.focus();
+});
+
+els.newBtn.addEventListener("click", () => {
+  adding = !adding;
+  confirmingDelete = null;
+  renderMain(currentState);
+  if (adding) {
+    els.labelInput.focus();
+    els.labelInput.select();
+  }
+});
+
+els.search.addEventListener("input", () => {
+  confirmingDelete = null;
+  els.statusMsg.classList.add("hidden");
+  renderPasskeys(currentState);
+  els.passkeysList.scrollTop = 0;
 });
 
 els.toggleAllBtn.addEventListener("click", () => {

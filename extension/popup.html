@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Nako Passkeys</title>
+    <title>nakopass</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -18,8 +18,10 @@
     </svg>
     <header class="top">
       <img src="icons/icon-128.png" alt="" width="32" height="32" />
-      <span class="title">Nako Passkeys</span>
-      <button id="toggle-all-btn" class="link hidden" type="button"></button>
+      <span class="title">nakopass</span>
+      <button id="new-btn" class="btn primary hidden" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg><span>New</span>
+      </button>
     </header>
 
     <main id="view-setup" class="panel hidden">
@@ -43,16 +45,24 @@
     </main>
 
     <main id="view-main" class="panel hidden">
-      <h1 id="site-row"></h1>
+      <label id="search-row">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5"/></svg>
+        <input id="search" type="search" placeholder="Search all passkeys" aria-label="Search by label, account or site" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="row heading">
+        <h1 id="site-row"></h1>
+        <button id="toggle-all-btn" class="link" type="button"></button>
+      </div>
       <p id="status-msg" role="status" class="msg hidden"></p>
+      <p id="empty" class="muted hidden" role="status"></p>
       <div id="passkeys-list" class="list hidden"></div>
 
-      <div id="save-row" class="row">
+      <div id="save-row" class="row hidden">
         <label class="field">
           <span>Passkey label</span>
           <input id="label-input" type="text" maxlength="100" placeholder="nako agent" autocomplete="off" />
         </label>
-        <button id="arm-btn" class="btn" type="button">
+        <button id="arm-btn" class="btn primary" type="button">
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
           Save next passkey
         </button>
@@ -79,7 +89,7 @@
 
     <template id="passkey-row">
       <div class="pk-row">
-        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#key-round" /></svg>
+        <span class="initial" aria-hidden="true"></span>
         <div class="pk-info">
           <div class="pk-acct"></div>
           <div class="muted"></div>
@@ -87,7 +97,7 @@
         <button class="btn primary" type="button">Sign in</button>
         <button class="del" type="button">
           <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+            <path d="M5 12h.1M12 12h.1M19 12h.1" stroke-width="3" />
           </svg>
         </button>
       </div>

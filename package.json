@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit && oxlint --deny-warnings vault extension && bun test vault",
+    "check": "tsc --noEmit && oxlint --deny-warnings vault extension/*.js && bun test vault",
+    "package:android": "bash scripts/package-android.sh",
     "package:chrome": "sh scripts/package-chrome.sh"
   },
   "dependencies": { "libsodium-wrappers": "0.8.4" },

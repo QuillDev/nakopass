@@ -4,3 +4,7 @@ dist/
 *.db*
 *.sqlite*
 *.key
+
+clients/target/
+extension/rune/
+*.jks

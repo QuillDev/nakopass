@@ -1,0 +1,31 @@
+[package]
+name = "nakopass"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nako-rune-ui = { git = "https://github.com/QuillDev/nako-rune-ui", rev = "1e64597a1b5e68718af5824c467b750e5f924dbc" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006", default-features = false, features = ["accessibility", "embedded-fonts", "png", "uber-shaders", "layer-effects", "retained-paint", "partial-damage", "cpu-boot", "desktop-shell", "text-edit", "text-selection", "virtual-list", "animated", "svg-raster", "wgsl-compiler"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006", default-features = false, features = ["webgl", "web-browser"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+nako-client-auth = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
+nako-client-api = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
+nako-client-contracts = { git = "https://github.com/QuillDev/nako", rev = "ec4450e925f33380df322418d69b206ce3b6b2a7" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+url = "2"
+
+[profile.release]
+opt-level = 2
+strip = "debuginfo"

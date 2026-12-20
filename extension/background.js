@@ -1,5 +1,5 @@
-/** MV3 background service worker for nakopass (click-to-arm passkey saver & browser sign-in). */
-import { createPasskeyCredential, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
+/** MV3 background service worker for nakopass (passkey registration & browser sign-in). */
+import { createPasskeyCredential, validateCreateRequest, isAllowedPasskeyUrl, normalizePortalOrigin, rpIdMatchesHost } from "./webauthn.js";
 import {
   checkPortal,
   listPasskeys,
@@ -63,7 +63,6 @@ const NAVIGATED = "The previous page closed before nakopass received a request. 
 async function readLocal() {
   return chrome.storage.local.get({
     portalUrl: "",
-    defaultLabel: "nako agent",
     lastResult: null,
   });
 }
@@ -110,28 +109,28 @@ async function disarmTab(tabId, { clearBadge = true, notice, channel } = {}) {
   }
 }
 
-async function installPasskeyHandler(tabId, channel, armMode) {
+async function installPasskeyHandler(tabId, channel) {
   const target = { tabId };
 
   await chrome.scripting.executeScript({ target, world: "ISOLATED", files: ["bridge.js"] });
   await chrome.scripting.executeScript({
     target,
     world: "ISOLATED",
-    func: (ch, m) => { globalThis[Symbol.for("nako.pk.bridge.init")]?.(ch, m); },
-    args: [channel, armMode],
+    func: (ch) => { globalThis[Symbol.for("nako.pk.bridge.init")]?.(ch); },
+    args: [channel],
   });
   await chrome.scripting.executeScript({ target, world: "MAIN", files: ["page-hook.js"] });
   const [hook] = await chrome.scripting.executeScript({
     target,
     world: "MAIN",
-    func: (ch, m) => globalThis[Symbol.for("nako.pk.hook.init")]?.(ch, m),
-    args: [channel, armMode],
+    func: (ch) => globalThis[Symbol.for("nako.pk.hook.init")]?.(ch),
+    args: [channel],
   });
   if (hook?.result !== true) throw new Error("nakopass couldn’t take the next passkey request on this page.");
 }
 
-async function armTab(tabId, tabUrl, { mode = "create", label, passkeyName } = {}) {
-  const { portalUrl, defaultLabel, lastResult } = await readLocal();
+async function armTab(tabId, tabUrl, passkeyName) {
+  const { portalUrl, lastResult } = await readLocal();
   const portal = await checkPortal(portalUrl);
   if (portal.status !== "connected") {
     const msg = portal.message || (portal.status === "signed_out"
@@ -143,32 +142,17 @@ async function armTab(tabId, tabUrl, { mode = "create", label, passkeyName } = {
   const allowed = isAllowedPasskeyUrl(tabUrl);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
 
-  const armMode = mode === "assert" ? "assert" : "create";
   const tabHost = allowed.url.hostname.toLowerCase();
-  let armDetails;
-
-  if (armMode === "assert") {
-    const all = await listPasskeys(portalUrl);
-    const chosen = all.find((p) => p && p.name === passkeyName);
-    if (!chosen) return { ok: false, error: "Passkey not found in Nako" };
-    if (!rpIdMatchesHost(chosen.rp_id, tabHost)) {
-      return { ok: false, error: `Passkey for ${chosen.rp_id} does not match ${tabHost}` };
-    }
-    armDetails = {
-      passkeyName: chosen.name,
-      passkeyRpId: chosen.rp_id,
-      passkeyAccount: chosen.account || null,
-      passkeyLabel: chosen.label || "",
-    };
-  } else {
-    const cleanLabel = String(label ?? defaultLabel ?? "nako agent").trim().slice(0, 100) || "nako agent";
-    await chrome.storage.local.set({ defaultLabel: cleanLabel });
-    armDetails = { label: cleanLabel };
+  const all = await listPasskeys(portalUrl);
+  const chosen = all.find((p) => p && p.name === passkeyName);
+  if (!chosen) return { ok: false, error: "Passkey not found in Nako" };
+  if (!rpIdMatchesHost(chosen.rp_id, tabHost)) {
+    return { ok: false, error: `Passkey for ${chosen.rp_id} does not match ${tabHost}` };
   }
 
   const channel = `nako-pk-${crypto.randomUUID()}`;
   try {
-    await installPasskeyHandler(tabId, channel, armMode);
+    await installPasskeyHandler(tabId, channel);
   } catch (err) {
     await chrome.tabs.sendMessage(tabId, { type: "nako_disarm" }).catch(() => undefined);
     return { ok: false, error: err instanceof Error ? err.message : "Could not arm this tab" };
@@ -177,12 +161,15 @@ async function armTab(tabId, tabUrl, { mode = "create", label, passkeyName } = {
   const now = Date.now();
   const armedTabs = await readArmedTabs();
   armedTabs[String(tabId)] = {
-    mode: armMode,
+    mode: "assert",
     portalUrl,
     channel,
     origin: allowed.url.origin,
     host: tabHost,
-    ...armDetails,
+    passkeyName: chosen.name,
+    passkeyRpId: chosen.rp_id,
+    passkeyAccount: chosen.account || null,
+    passkeyLabel: chosen.label || "",
     armedAt: now,
     expiresAt: now + ARM_TTL_MS,
   };
@@ -226,44 +213,121 @@ async function consumeArm(tabId, channel, expectedMode) {
   return armed;
 }
 
-async function handleWebAuthnCreate(msg, sender) {
-  const tabId = sender.tab?.id;
-  if (typeof tabId !== "number") return { ok: false, error: "Missing tab context" };
+// Keep requests only for the lifetime of their source document and confirmation popup.
+let registration = null;
 
-  const armed = await consumeArm(tabId, msg.channel, "create");
-  if (!armed) return { ok: false, error: "nakopass is not armed to save on this tab" };
-
-  const allowed = isAllowedPasskeyUrl(sender.url || sender.tab?.url || "");
-  if (!allowed.ok) return recordFailure(tabId, allowed.reason);
-
-  const { portalUrl } = await readLocal();
-  if (allowed.url.origin !== armed.origin || portalUrl !== armed.portalUrl) {
-    return recordFailure(tabId, "Site or Portal changed. Select the passkey action again.");
-  }
-
-  let created;
-  try {
-    created = await createPasskeyCredential({
-      origin: allowed.url.origin,
-      hostname: allowed.url.hostname.toLowerCase(),
-      publicKey: msg.publicKey,
-      crossOrigin: Boolean(msg.crossOrigin),
-      label: armed.label,
-    });
-  } catch (err) {
-    return recordFailure(tabId, err instanceof Error ? err.message : "Could not create passkey");
-  }
-
-  const savedRes = await savePasskey(portalUrl, created.vaultPayload);
-  if (!savedRes.ok) return recordFailure(tabId, savedRes.error);
-
-  const saved = savedRes.data;
-  const who = saved?.account ? ` (${saved.account})` : "";
-  await recordSuccess(tabId, `Saved ${saved?.rp_id || allowed.url.hostname}${who}`, saved);
-
-  // Return ONLY the public WebAuthn response to the page; the private key goes only to the configured vault.
-  return { ok: true, publicResponse: created.publicResponse, passkey: saved };
+async function canRegister(request) {
+  const { portalUrl, tabId, windowId } = request;
+  if (!portalUrl) return false;
+  const portal = await checkPortal(portalUrl);
+  if (portal.status !== "connected" || portal.portalUrl !== portalUrl) return false;
+  const [tab] = await chrome.tabs.query({ windowId, active: true });
+  return tab?.id === tabId && (await chrome.windows.getLastFocused()).id === windowId &&
+    (await readLocal()).portalUrl === portalUrl;
 }
+
+function finishRegistration(request, result) {
+  if (registration !== request) return;
+  registration = null;
+  clearTimeout(request.deadline);
+  request.popup?.disconnect();
+  if (result) request.source.postMessage(result);
+}
+
+async function offerRegistration(source, { publicKey, excluded }) {
+  const sender = source.sender;
+  const origin = loginOrigin(sender.url);
+  const native = () => source.postMessage({ native: true });
+  if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return native();
+  const { hostname: host } = new URL(origin);
+  let rpId;
+  try {
+    ({ rpId } = validateCreateRequest({ publicKey, origin, hostname: host }));
+  } catch {
+    return native();
+  }
+  const account = typeof publicKey.user.name === "string" && publicKey.user.name.trim();
+  if (rpId !== host || !account || account.length > 200 || !publicKey.rp?.name ||
+      /[\u202a-\u202e\u2066-\u2069]/u.test(account) ||
+      publicKey.authenticatorSelection?.userVerification === "required" ||
+      publicKey.authenticatorSelection?.authenticatorAttachment === "cross-platform") return native();
+  if (registration) return source.postMessage({});
+  const request = {
+    source, origin, host, account, publicKey, excluded,
+    tabId: sender.tab.id, windowId: sender.tab.windowId,
+  };
+  registration = request;
+  request.deadline = setTimeout(() => finishRegistration(request, {}), 120000);
+  source.onDisconnect.addListener(() => finishRegistration(request));
+  try {
+    request.portalUrl = (await readLocal()).portalUrl;
+    if (!await canRegister(request)) return finishRegistration(request, { native: true });
+    if (registration !== request) return;
+    request.ready = true;
+    await chrome.action.openPopup({ windowId: request.windowId });
+    setTimeout(() => {
+      if (!request.popup) finishRegistration(request, {});
+    }, 3000);
+  } catch {
+    finishRegistration(request, { native: true });
+  }
+}
+
+async function saveRegistration(request) {
+  const { origin, host, portalUrl, tabId, publicKey } = request;
+  // Check exclusions only after approval. The Portal index doesn't expose credential
+  // IDs, so let Chrome handle registration if any local key could be excluded.
+  if (request.excluded) {
+    const keys = await listPasskeys(portalUrl, null);
+    if (!keys || keys.some(key => key.rp_id === host)) return finishRegistration(request, { native: true });
+  }
+  const created = await createPasskeyCredential({ origin, hostname: host, publicKey, label: host });
+  if (!await canRegister(request)) throw new Error("Site or Portal changed");
+  if (registration !== request) return;
+  const saved = await savePasskey(portalUrl, created.vaultPayload);
+  if (!saved.ok || saved.data?.rp_id !== host) throw new Error("Could not save passkey");
+  finishRegistration(request, { publicResponse: created.publicResponse });
+  await recordSuccess(tabId, `Saved ${host} (${request.account})`, saved.data);
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === "registration") {
+    const receive = (message) => {
+      port.onMessage.removeListener(receive);
+      void offerRegistration(port, message).catch(() => port.disconnect());
+    };
+    port.onMessage.addListener(receive);
+    return;
+  }
+  if (port.name !== "confirmation" || port.sender.url !== chrome.runtime.getURL("popup.html") || port.sender.tab) {
+    return port.disconnect();
+  }
+  const request = registration;
+  if (!request?.ready || request.popup) return port.disconnect();
+  port.onDisconnect.addListener(() => {
+    if (request.popup === port) {
+      request.popup = null;
+      finishRegistration(request, {});
+    }
+  });
+  port.onMessage.addListener((message) => {
+    if (registration !== request || (request.popup && request.popup !== port)) return port.disconnect();
+    if (request.decided) return;
+    if (!request.popup) {
+      if (message.tabId !== request.tabId) return port.disconnect();
+      request.popup = port;
+      port.postMessage({ host: new URL(request.origin).host, account: request.account });
+      return;
+    }
+    if (!message.choice) return;
+    request.decided = true;
+    if (message.choice !== "save") return finishRegistration(request, { native: message.choice === "browser" });
+    void saveRegistration(request).catch(() => {
+      finishRegistration(request, {});
+      void recordFailure(request.tabId, "Could not save this passkey. Try again on the site.");
+    });
+  });
+});
 
 function buildAssertPayload(armed, origin, msg) {
   const pk = msg.publicKey || {};
@@ -404,18 +468,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "webauthn_native") {
     const tabId = sender.tab?.id;
     if (typeof tabId !== "number") return false;
-    consumeArm(tabId, msg.channel, msg.mode).then(async armed => {
+    consumeArm(tabId, msg.channel, "assert").then(async armed => {
       if (armed) {
-        const outcome = armed.mode === "create" ? "nakopass didn’t save this passkey." : "nakopass didn’t sign you in.";
-        await showNotice(tabId, `${outcome} The site requires verification, so nakopass handed the request back to your browser.`);
+        await showNotice(tabId, "The site requires verification, so nakopass handed sign-in back to your browser.");
       }
       return sendResponse({ ok: true });
     });
-    return true;
-  }
-
-  if (msg.type === "webauthn_create") {
-    handleWebAuthnCreate(msg, sender).then(sendResponse);
     return true;
   }
 
@@ -434,7 +492,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "get_state") {
     (async () => {
-      const { portalUrl, defaultLabel, lastResult } = await readLocal();
+      const { portalUrl, lastResult } = await readLocal();
       const tabId = typeof msg.tabId === "number" ? msg.tabId : null;
       const tabUrl = typeof msg.tabUrl === "string" ? msg.tabUrl : "";
       const allowed = isAllowedPasskeyUrl(tabUrl);
@@ -470,7 +528,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({
         portalUrl,
-        defaultLabel,
         notice,
         lastResult: lastResult?.tabId === tabId ? lastResult : null,
         armed,
@@ -502,11 +559,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "arm_tab") {
-    armTab(msg.tabId, msg.tabUrl, {
-      mode: msg.mode,
-      label: msg.label,
-      passkeyName: msg.passkeyName,
-    }).then(sendResponse);
+    armTab(msg.tabId, msg.tabUrl, msg.passkeyName).then(sendResponse);
     return true;
   }
 

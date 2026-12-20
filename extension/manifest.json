@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9AsMQ4ZhTI22IC+aH/RGuPT74eNzmOfKSzNFLLUXLYx51177RPe+vgVf4rIQblX4mOlRnmm5adnWD65HqKE2+7VpGytMuLXoPYNcDEjzIMibNeURYaw8DNl0tGuUiU5ieGLiEitDSFAzVthFR7XXDuiGw9GL2MEWC/5jozHjQqTh9Ns8x1TP/UFmNo/jIs6RlNlrK0e8E4df5kO2h2rl5F5Gb4mV/4KO8aJdJ93cCTvvgodOj3c/Jv+ub6Oki8DxOMi+VuHdjlI0KCYGCj6UQ44Wf2wsvE+lHThcFt48Q0HSrj0IP9VSNczjHjq5Ht6gLOcq1VDEU1S8MMW2+KBJ7wIDAQAB",
   "name": "nakopass",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
   "description": "Passkeys, passwords, and OTPs synced through Nako Portal.",
   "icons": {
@@ -35,6 +35,15 @@
     "https://*/*"
   ],
   "content_scripts": [{
+    "matches": ["https://*/*"],
+    "js": ["bridge.js"],
+    "run_at": "document_start"
+  }, {
+    "matches": ["https://*/*"],
+    "js": ["page-hook.js"],
+    "world": "MAIN",
+    "run_at": "document_start"
+  }, {
     "matches": ["https://*/*"],
     "js": ["autofill.js"],
     "run_at": "document_idle"

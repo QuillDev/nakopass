@@ -6,6 +6,23 @@
 <link rel="stylesheet" href="popup.css">
 <body>
 <div id="status" role="status">Opening nakopass…</div>
+<main id="offer" hidden>
+  <header>
+    <img src="icons/icon-48.png" alt="" width="34" height="34">
+    <strong><span>na</span>kopass</strong>
+    <button id="cancel" aria-label="Cancel">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M6 6l12 12M18 6 6 18"/>
+      </svg>
+    </button>
+  </header>
+  <h1>Save passkey?</h1>
+  <div class="identity">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="7" r="4"/><path d="M2 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><circle cx="19" cy="12" r="3"/><path d="M19 15v6m0-3h2"/></svg>
+    <div><b id="host"></b><bdi id="account"></bdi></div>
+  </div>
+  <footer><button id="browser">Use browser</button><button id="save">Save passkey</button></footer>
+</main>
 <script type="module" src="popup.js"></script>
 </body>
 </html>

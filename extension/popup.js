@@ -17,6 +17,37 @@ async function send(message) {
   return result;
 }
 
+// A dedicated extension port keeps the decision out of the site's DOM.
+function confirmRegistration() {
+  return new Promise((resolve) => {
+    const port = chrome.runtime.connect({ name: "confirmation" });
+    const offer = document.querySelector("#offer");
+    let heartbeat;
+    port.onDisconnect.addListener(() => {
+      clearInterval(heartbeat);
+      if (offer.hidden) resolve(false);
+      else window.close();
+    });
+    port.onMessage.addListener((message) => {
+      document.querySelector("#host").textContent = message.host;
+      document.querySelector("#account").textContent = message.account;
+      document.querySelector("#status").remove();
+      offer.hidden = false;
+      heartbeat = setInterval(() => port.postMessage({}), 20000);
+      for (const button of offer.querySelectorAll("button")) {
+        button.addEventListener("click", (event) => {
+          if (!event.isTrusted) return;
+          for (const item of offer.querySelectorAll("button")) item.disabled = true;
+          if (button.id === "save") button.textContent = "Saving…";
+          port.postMessage({ choice: button.id });
+        });
+      }
+      resolve(true);
+    });
+    port.postMessage({ tabId });
+  });
+}
+
 let connectedPortal;
 
 async function snapshot() {
@@ -32,13 +63,11 @@ async function snapshot() {
     : portal.message || (signIn ? "Sign in to Nako Portal in this browser." : "Connect to Nako Portal.");
   let pending = null;
   if (armed) {
-    pending = armed.mode === "assert"
-      ? `Choose “Sign in with a passkey” on this page for ${armed.passkeyAccount || armed.passkeyLabel}.`
-      : `Choose “Create a passkey” on this page to save ${armed.label}.`;
+    pending = `Choose “Sign in with a passkey” on this page for ${armed.passkeyAccount || armed.passkeyLabel}.`;
   }
   return {
     origin: state.portalUrl || "", connected, message, needs_login: signIn,
-    site: state.tabAllowed ? state.tabHost : null, label: state.defaultLabel || "nako agent", armed: pending,
+    site: state.tabAllowed ? state.tabHost : null, armed: pending,
     keys: allPasskeys.map(({ name, rp_id, label, account }) => ({
       name, rp_id, label, account, here: state.tabAllowed && localKeys.has(name),
     })),
@@ -77,8 +106,7 @@ async function command(action, value) {
     }
     case "login": await chrome.tabs.create({ url: value }); break;
     case "open_import": await chrome.tabs.create({ url: chrome.runtime.getURL("import.html") }); break;
-    case "save": await send({ type: "arm_tab", mode: "create", label: value }); break;
-    case "use": await send({ type: "arm_tab", mode: "assert", passkeyName: value }); break;
+    case "use": await send({ type: "arm_tab", passkeyName: value }); break;
     case "cancel": await send({ type: "disarm_tab" }); break;
     case "remove": await send({ type: "remove_passkey", name: value }); break;
     case "remove_login": await send({ type: "remove_login", id: value }); break;
@@ -88,10 +116,12 @@ async function command(action, value) {
   return JSON.stringify({ kind: "vault", vault: await snapshot() });
 }
 
-globalThis.nakopassCommand = (action, value) => command(action, value).catch((error) => Promise.reject(error.message));
-try {
-  await init();
-  document.querySelector("#status").remove();
-} catch {
-  document.querySelector("#status").textContent = "Could not start nakopass. Reload the extension.";
+if (!await confirmRegistration()) {
+  globalThis.nakopassCommand = (action, value) => command(action, value).catch((error) => Promise.reject(error.message));
+  try {
+    await init();
+    document.querySelector("#status").remove();
+  } catch {
+    document.querySelector("#status").textContent = "Could not start nakopass. Reload the extension.";
+  }
 }

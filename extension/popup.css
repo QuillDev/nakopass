@@ -1,2 +1,44 @@
 html, body { margin: 0; width: 390px; height: 490px; overflow: hidden; background: light-dark(#fbfbfc, #09090b); }
 #status { padding: 20px; font: 14px system-ui; }
+
+@font-face { font-family: Inter; src: url("rune/Inter-Regular.ttf"); }
+@font-face { font-family: Inter; src: url("rune/Inter-Medium.ttf"); font-weight: 500; }
+@font-face { font-family: Inter; src: url("rune/Inter-SemiBold.ttf"); font-weight: 600; }
+
+/* Chrome owns the window. Inset the dialog so its full radius is visible. */
+html:has(#offer:not([hidden])), body:has(#offer:not([hidden])) { height: auto; }
+#offer {
+  --muted: light-dark(#6b6b76, #8e8e99);
+  margin: 8px;
+  padding: 16px 18px 18px;
+  border: 1px solid light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 8%));
+  border-radius: 20px;
+  background: light-dark(#fff, #111114);
+  color: light-dark(#18181b, #ececef);
+  font: 14px/1.4 Inter, sans-serif;
+}
+header, footer, .identity { display: flex; align-items: center; gap: 10px; }
+header img { border-radius: 9px; }
+header strong { font-size: 16px; font-weight: 600; letter-spacing: -.025em; }
+header span { color: #ec4899; }
+h1 { font-size: 20px; font-weight: 600; letter-spacing: -.03em; margin: 20px 0 12px; }
+.identity { gap: 12px; overflow-wrap: anywhere; }
+.identity svg { flex: none; color: var(--muted); }
+#host { font-weight: 500; }
+#account { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+footer { justify-content: flex-end; gap: 8px; margin-top: 22px; }
+#offer button {
+  font: 500 13px Inter, sans-serif;
+  cursor: pointer;
+  border-radius: 17px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  height: 34px;
+  padding: 0 16px;
+}
+#offer button:hover { background: light-dark(#ededf0, #1b1b20); }
+#offer button:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+#offer #save { background: #db2777; color: white; }
+#offer #save:hover { background: #be185d; }
+#offer #cancel { display: grid; place-items: center; width: 34px; margin-left: auto; padding: 0; color: var(--muted); }

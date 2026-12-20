@@ -13,7 +13,6 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
         Action::Connect(url) => ("connect", url),
         Action::Login(url) => ("login", url),
         Action::Use(name) => ("use", name),
-        Action::Save(label) => ("save", label),
         Action::Cancel => ("cancel", String::new()),
         Action::Remove(name) => ("remove", name),
         Action::RevealLogin(id) => ("reveal_login", id),

@@ -108,7 +108,6 @@ struct Vault {
     site: Option<String>,
     keys: Vec<Passkey>,
     logins: Vec<Login>,
-    label: String,
     message: String,
     armed: Option<String>,
     needs_login: bool,
@@ -127,7 +126,6 @@ enum Page {
     #[default]
     List,
     Connect,
-    Add,
     Login(String),
     Remove(String),
     RemoveLogin(String),
@@ -139,7 +137,6 @@ enum Action {
     Connect(String),
     Disconnect,
     Remove(String),
-    Save(String),
     Use(String),
     Cancel,
     Login(String),
@@ -161,7 +158,6 @@ struct State {
     copied: String,
     query: TextEdit,
     origin: TextEdit,
-    label: TextEdit,
     all: bool,
     busy: bool,
     error: String,
@@ -185,7 +181,6 @@ impl State {
             copied: String::new(),
             query: TextEdit::default(),
             origin: TextEdit::new("https://portal.nako.bot"),
-            label: TextEdit::default(),
             all: false,
             busy: false,
             error: String::new(),
@@ -220,7 +215,6 @@ impl State {
                 if !vault.origin.is_empty() {
                     self.origin = TextEdit::new(&vault.origin);
                 }
-                self.label = TextEdit::new(&vault.label);
                 self.clear_secret();
                 self.page = Page::List;
                 #[cfg(target_os = "android")]
@@ -761,15 +755,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 platform::setup(s, "manual");
             }));
         }
-        if v.site.is_some() {
-            header = header.child(
-                Button::new("New")
-                    .icon(&icons::PLUS)
-                    .variant(Style::Submit)
-                    .on_press(|s: &mut State| s.page = Page::Add)
-                    .build(k),
-            );
-        }
     }
     page = page.child(header);
     if !s.error.is_empty() {
@@ -862,24 +847,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 "Delete login",
                 Style::Danger,
                 move |s| s.run(Action::RemoveLogin(id.clone())),
-            )))
-    } else if matches!(s.page, Page::Add) {
-        col()
-            .gap(12.)
-            .child(title(k, v.site.as_deref().unwrap_or_default()))
-            .child(
-                TextInput::new("label", &s.label)
-                    .label("Passkey label")
-                    .placeholder("Passkey label")
-                    .width(None)
-                    .on_edit(|s: &mut State| &mut s.label)
-                    .build(k),
-            )
-            .child(row().justify_end().gap(8.).child(back(k)).child(action(
-                k,
-                "Save next passkey",
-                Style::Submit,
-                |s| s.run(Action::Save(s.label.text.clone())),
             )))
     } else {
         if !v.message.is_empty() && s.query.text.is_empty() {

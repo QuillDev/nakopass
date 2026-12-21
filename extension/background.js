@@ -528,7 +528,20 @@ async function removePasskey(name, tabId) {
   return { ok: true, removed: Boolean(res.data?.removed) };
 }
 
+// The Windows updater replaces these files on disk, manifest last. Load them once nothing is in progress.
+const UPDATE_ALARM = "nako-update";
+void chrome.alarms.create(UPDATE_ALARM, { periodInMinutes: 1 });
+
+async function loadUpdate() {
+  const disk = await (await fetch(chrome.runtime.getURL("manifest.json"), { cache: "no-store" })).json();
+  if (disk.version === chrome.runtime.getManifest().version) return;
+  const open = await chrome.runtime.getContexts({ contextTypes: ["POPUP", "TAB"] });
+  const armed = Object.values(await readArmedTabs()).some(tab => tab.expiresAt > Date.now());
+  if (!pendingPrompt && !open.length && !armed) chrome.runtime.reload();
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === UPDATE_ALARM) return void loadUpdate().catch(() => undefined);
   if (!alarm.name.startsWith(DISARM_ALARM_PREFIX)) return;
   const tabId = Number(alarm.name.slice(DISARM_ALARM_PREFIX.length));
   if (Number.isInteger(tabId)) void disarmTab(tabId, { notice: EXPIRED });

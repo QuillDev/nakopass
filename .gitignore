@@ -6,6 +6,5 @@ dist/
 *.key
 
 clients/target/
-updater/target/
 extension/rune/
 *.jks

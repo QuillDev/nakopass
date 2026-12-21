@@ -243,16 +243,16 @@ function registrationAccount(origin, host, publicKey) {
 }
 
 async function matchingKeys(request, locked) {
-  const { publicKey, host, portalUrl } = request;
+  const { publicKey, rpId, portalUrl } = request;
   const allowed = new Set(await Promise.all((publicKey.allowCredentials || []).map(async id =>
     toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
   let keys;
   if (locked) {
     const { hints } = await chrome.storage.local.get("hints");
-    const site = await siteDigest(host);
+    const site = await siteDigest(rpId);
     keys = hints?.url === portalUrl ? hints.keys.filter(key => key.site === site) : [];
   } else {
-    keys = (await listPasskeys(portalUrl)).filter(key => key.rp_id === host);
+    keys = (await listPasskeys(portalUrl)).filter(key => key.rp_id === rpId);
   }
   return keys.filter(key => allowed.size ? allowed.has(key.credential_digest) : key.is_resident);
 }
@@ -266,8 +266,9 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
   if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128 ||
       publicKey.allowCredentials?.length > 128) return native();
   const { hostname: host } = new URL(origin);
+  const rpId = ((channel || signIn) && publicKey.rpId) || host;
   const request = {
-    source, origin, host, publicKey, tabId: sender.tab.id, windowId: sender.tab.windowId,
+    source, origin, host, rpId, publicKey, tabId: sender.tab.id, windowId: sender.tab.windowId,
     signIn: Boolean(channel || signIn),
   };
   pendingPrompt = request;
@@ -280,13 +281,13 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
     const portal = await checkPortal(request.portalUrl);
     request.locked = portal.status === "locked";
     if ((!request.locked && portal.status !== "connected") || !await canProceed(request)) return fallback();
-    if (new URL(request.portalUrl).hostname === host && request.portalUrl !== origin) return fallback();
+    if (new URL(request.portalUrl).hostname === rpId && request.portalUrl !== origin) return fallback();
     reason = "request";
     if (request.signIn) {
-      if (publicKey.rpId && publicKey.rpId !== host) return fallback();
+      if (!rpIdMatchesHost(rpId, host)) return fallback();
       if (channel) {
         const armed = await consumeArm(request.tabId, channel, "assert");
-        if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== host) return fallback();
+        if (!armed || armed.origin !== origin || armed.portalUrl !== request.portalUrl || armed.passkeyRpId !== rpId) return fallback();
         request.selected = armed.passkeyName;
       }
       request.keys = await matchingKeys(request, request.locked);
@@ -344,7 +345,7 @@ async function prepare(request, selected) {
       return finishPrompt(request, {});
     }
     request.body = buildAssertPayload({ passkeyName: key.name }, origin, { publicKey });
-    request.body.rp_id = host;
+    request.body.rp_id = request.rpId;
   } else {
     if (publicKey.excludeCredentials?.length) {
       const keys = await listPasskeys(portalUrl, null);

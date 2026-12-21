@@ -195,7 +195,7 @@
     if (!document.hasFocus() || !navigator.userActivation.isActive || document.hidden) return "activation";
     if (signIn) {
       if (document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return "policy";
-      if (pk.rpId && pk.rpId !== location.hostname) return "request";
+      if (pk.rpId && !`.${location.hostname}`.endsWith(`.${pk.rpId}`)) return "request";
       if (pk.allowCredentials && (!Array.isArray(pk.allowCredentials) || pk.allowCredentials.length > 128 ||
           pk.allowCredentials.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024))) return "request";
       return extensionReason(pk.extensions, false);

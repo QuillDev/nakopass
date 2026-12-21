@@ -50,12 +50,12 @@
 
     const response = Object.create(AuthenticatorAttestationResponse.prototype);
     Object.defineProperties(response, {
-      clientDataJSON: { value: clientDataBuf, enumerable: true },
-      attestationObject: { value: attestationBuf, enumerable: true },
-      getTransports: { value: () => transports.slice() },
-      getAuthenticatorData: { value: () => authDataBuf.slice(0) },
-      getPublicKey: { value: () => spkiBuf.slice(0) },
-      getPublicKeyAlgorithm: { value: () => pub.publicKeyAlgorithm ?? -7 },
+      clientDataJSON: { value: clientDataBuf, enumerable: true, configurable: true },
+      attestationObject: { value: attestationBuf, enumerable: true, configurable: true },
+      getTransports: { value: () => transports.slice(), enumerable: true, configurable: true, writable: true },
+      getAuthenticatorData: { value: () => authDataBuf.slice(0), enumerable: true, configurable: true, writable: true },
+      getPublicKey: { value: () => spkiBuf.slice(0), enumerable: true, configurable: true, writable: true },
+      getPublicKeyAlgorithm: { value: () => pub.publicKeyAlgorithm ?? -7, enumerable: true, configurable: true, writable: true },
     });
 
     const jsonValue = {
@@ -76,13 +76,13 @@
 
     const cred = Object.create(PublicKeyCredential.prototype);
     Object.defineProperties(cred, {
-      id: { value: pub.id, enumerable: true },
-      rawId: { value: rawIdBuf, enumerable: true },
-      type: { value: "public-key", enumerable: true },
-      authenticatorAttachment: { value: pub.authenticatorAttachment, enumerable: true },
-      response: { value: response, enumerable: true },
-      getClientExtensionResults: { value: () => JSON.parse(JSON.stringify(extResults)) },
-      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)) },
+      id: { value: pub.id, enumerable: true, configurable: true },
+      rawId: { value: rawIdBuf, enumerable: true, configurable: true },
+      type: { value: "public-key", enumerable: true, configurable: true },
+      authenticatorAttachment: { value: pub.authenticatorAttachment, enumerable: true, configurable: true },
+      response: { value: response, enumerable: true, configurable: true },
+      getClientExtensionResults: { value: () => JSON.parse(JSON.stringify(extResults)), enumerable: true, configurable: true, writable: true },
+      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)), enumerable: true, configurable: true, writable: true },
     });
     return cred;
   }
@@ -98,10 +98,10 @@
 
     const response = Object.create(AuthenticatorAssertionResponse.prototype);
     Object.defineProperties(response, {
-      clientDataJSON: { value: clientDataBuf, enumerable: true },
-      authenticatorData: { value: authDataBuf, enumerable: true },
-      signature: { value: signatureBuf, enumerable: true },
-      userHandle: { value: userHandleBuf, enumerable: true },
+      clientDataJSON: { value: clientDataBuf, enumerable: true, configurable: true },
+      authenticatorData: { value: authDataBuf, enumerable: true, configurable: true },
+      signature: { value: signatureBuf, enumerable: true, configurable: true },
+      userHandle: { value: userHandleBuf, enumerable: true, configurable: true },
     });
 
     const jsonResponse = {
@@ -121,13 +121,13 @@
 
     const cred = Object.create(PublicKeyCredential.prototype);
     Object.defineProperties(cred, {
-      id: { value: pub.id, enumerable: true },
-      rawId: { value: rawIdBuf, enumerable: true },
-      type: { value: "public-key", enumerable: true },
-      authenticatorAttachment: { value: pub.authenticatorAttachment || "platform", enumerable: true },
-      response: { value: response, enumerable: true },
-      getClientExtensionResults: { value: () => ({ ...extResults }) },
-      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)) },
+      id: { value: pub.id, enumerable: true, configurable: true },
+      rawId: { value: rawIdBuf, enumerable: true, configurable: true },
+      type: { value: "public-key", enumerable: true, configurable: true },
+      authenticatorAttachment: { value: pub.authenticatorAttachment || "platform", enumerable: true, configurable: true },
+      response: { value: response, enumerable: true, configurable: true },
+      getClientExtensionResults: { value: () => ({ ...extResults }), enumerable: true, configurable: true, writable: true },
+      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)), enumerable: true, configurable: true, writable: true },
     });
     return cred;
   }

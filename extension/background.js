@@ -263,7 +263,7 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
   const native = () => source.postMessage({ native: true, reason: "request" });
   if (!origin || sender.origin !== origin || sender.frameId !== 0 || !sender.tab?.active) return native();
   if (pendingPrompt) return source.postMessage({});
-  if (!publicKey?.challenge || publicKey.challenge.length > 2048 || publicKey.excludeCredentials?.length > 128 ||
+  if (!publicKey?.challenge || publicKey.challenge.length > 65536 || publicKey.excludeCredentials?.length > 128 ||
       publicKey.allowCredentials?.length > 128) return native();
   const { hostname: host } = new URL(origin);
   const rpId = ((channel || signIn) && publicKey.rpId) || host;

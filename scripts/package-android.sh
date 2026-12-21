@@ -59,14 +59,10 @@ key=${target//-/_}
 export "CC_$key=$cc" "AR_$key=$bin/llvm-ar" "CARGO_TARGET_${key^^}_LINKER=$cc"
 export NAKOPASS_VERSION="$version"
 
-cargo_flags=(--release --locked --target "$target")
-if [[ ${CARGO_OFFLINE:-0} == 1 ]]; then
-  cargo_flags+=(--offline)
-fi
-CARGO_TARGET_DIR="$target_dir" cargo build "${cargo_flags[@]}"
+source ../scripts/build-client.sh "$target"
 
 rune=$(cargo metadata --locked --offline --format-version 1 --filter-platform "$target" | python3 -c 'import json,sys,pathlib; print(next(pathlib.Path(p["manifest_path"]).parent for p in json.load(sys.stdin)["packages"] if p["name"]=="rune"))')
-so="$target_dir/$target/release/libnakopass.so"
+so="$target_dir/$target/$profile/libnakopass.so"
 python3 "$rune/../../scripts/check_android_so.py" --so "$so" --clang "$cc" --nm "$bin/llvm-nm" --readelf "$bin/llvm-readelf" --require-symbol JNI_OnLoad
 
 mkdir -p "$work/dex" "$work/res/drawable-nodpi" "$work/apk/lib/$abi" "$work/gen" "$work/r-classes"

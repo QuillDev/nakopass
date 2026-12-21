@@ -32,7 +32,6 @@ const ready = new Promise(resolve => {
   port.onMessage.addListener(message => {
     prompt = message;
     if (pending) {
-      prompt.password = false;
       pending();
       pending = null;
     }
@@ -41,20 +40,28 @@ const ready = new Promise(resolve => {
   port.postMessage({ tabId });
 });
 
-function sizePrompt() {
-  const height = (prompt.password ? 352 : 246) + (prompt.host.length > 32 ? 64 : 0);
-  document.documentElement.style.height = document.body.style.height = `${height}px`;
-}
-
 function form() {
-  sizePrompt();
-  return JSON.stringify({ kind: "vault", vault: { origin: prompt.url, prompt } });
+  const accounts = prompt.accounts.map(account => ({ ...account }));
+  const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  for (const group of Map.groupBy(accounts, a => a.label).values()) {
+    if (group.length === 1) continue;
+    const saved = a => Number.isFinite(a.saved) ? `Saved ${dates.format(a.saved)}` : null;
+    for (const [date, keys] of Map.groupBy(group, saved)) {
+      keys.forEach((key, i) => {
+        key.detail = date && keys.length === 1 ? date : `Passkey ${i + 1}${date ? ` · ${date}` : ""}`;
+      });
+    }
+  }
+  const picker = accounts.length > 1 ? accounts.reduce((h, a) => h + (a.detail ? 61 : 48), 187) : 0;
+  const height = Math.max(picker, prompt.password ? 342 : 246) + (prompt.host.length > 32 ? 64 : 0);
+  document.documentElement.style.height = document.body.style.height = `${Math.min(560, height)}px`;
+  return JSON.stringify({ kind: "vault", vault: { origin: prompt.url, prompt: { ...prompt, accounts } } });
 }
 
 async function submit(value) {
   const { password, selected } = JSON.parse(value);
   if (!prompt) return unlock(connectedPortal, password);
-  if (prompt.password) await unlock(prompt.url, password, prompt.scope);
+  if (prompt.password) await unlock(prompt.url, password);
   await new Promise(resolve => {
     pending = resolve;
     port.postMessage({ choice: "save", selected });

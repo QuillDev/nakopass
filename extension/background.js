@@ -297,11 +297,11 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
       }
       if (!request.keys.length && !(request.locked && origin === request.portalUrl)) return fallback();
       if (request.selected && !request.keys.some(k => k.name === request.selected)) return fallback();
-      request.verified = publicKey.userVerification === "required";
+      request.verified = publicKey.userVerification !== "discouraged";
     } else {
       request.account = registrationAccount(origin, host, publicKey);
       if (!request.account) return fallback();
-      request.verified = publicKey.authenticatorSelection?.userVerification === "required";
+      request.verified = publicKey.authenticatorSelection?.userVerification !== "discouraged";
     }
     if (pendingPrompt !== request) return;
     reason = "popup";
@@ -318,14 +318,11 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
 function showPrompt(request) {
   const accounts = request.signIn && !request.locked
     ? request.keys.filter(k => !request.selected || k.name === request.selected)
-      .map(k => ({ name: k.name, label: k.account || k.label })) : [];
+      .sort((a, b) => b.created_at - a.created_at)
+      .map(k => ({ name: k.name, label: k.account || k.label, saved: k.created_at })) : [];
   request.popup.postMessage({
     host: new URL(request.origin).host, account: request.account, accounts, url: request.portalUrl,
-    signIn: request.signIn, password: request.locked || request.verified,
-    scope: request.verified ? {
-      action: request.signIn ? "assert" : "save", origin: request.origin,
-      rp_id: request.host, challenge: request.publicKey.challenge,
-    } : undefined,
+    signIn: request.signIn, password: request.locked,
   });
 }
 
@@ -343,7 +340,9 @@ async function prepare(request, selected) {
       return showPrompt(request);
     }
     const key = name ? keys.find(k => k.name === name) : keys[0];
-    if (!key) return finishPrompt(request, {});
+    if (!key || (name && !request.keys.some(k => k.name === name && k.credential_digest === key.credential_digest))) {
+      return finishPrompt(request, {});
+    }
     request.body = buildAssertPayload({ passkeyName: key.name }, origin, { publicKey });
     request.body.rp_id = host;
   } else {
@@ -456,7 +455,7 @@ async function signIn(tabId, portalUrl, payload, verified) {
   }
   const saved = data?.passkey;
   const who = saved?.account ? ` (${saved.account})` : "";
-  await recordSuccess(tabId, `Signed in to ${saved?.rp_id || payload.rp_id}${who}`, saved);
+  await recordSuccess(tabId, `Sent passkey to ${saved?.rp_id || payload.rp_id}${who}`, saved);
 
   const publicResponse = {
     id: data.credential_id,

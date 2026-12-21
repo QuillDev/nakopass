@@ -10,6 +10,8 @@
   let highlightedIndex = -1;
   let keyboardSelection = false;
   let sequence = 0;
+  let runeGesture = null;
+  let runeAnchor = null;
 
   function visible(input) {
     if (!input.isConnected || input.matches(":disabled, [readonly]") || input.closest("[inert]")) return false;
@@ -30,9 +32,69 @@
     return null;
   }
 
+  function hits(rect, event) {
+    return event.clientX >= rect.left && event.clientX <= rect.right &&
+      event.clientY >= rect.top && event.clientY <= rect.bottom;
+  }
+
+  // Rune removes the focused textbox from its accessibility mirror. Save the
+  // drawn bounds before the canvas moves focus to its transparent inputs.
+  function captureRuneGesture(event) {
+    runeGesture = null;
+    const tab = event.key === "Tab";
+    const canvas = tab && event.target === runeAnchor?.input ? runeAnchor.canvas : event.target;
+    if (!(canvas instanceof HTMLCanvasElement) || !canvas.hasAttribute("data-rune-canvas")) return;
+    const mirrors = document.querySelectorAll("[data-rune-a11y]");
+    const mirror = mirrors[0];
+    const form = mirror?.previousElementSibling;
+    if (mirrors.length !== 1 || !(form instanceof HTMLFormElement) || form.elements.length !== 2 || !visible(mirror)) return;
+    const [user, password] = form.elements;
+    const boxes = [];
+    for (const box of mirror.querySelectorAll('[role="textbox"][aria-label]')) {
+      if (!box.ariaLabel || !visible(box)) continue;
+      const { x, y, width, height } = box.getBoundingClientRect();
+      // The mirror covers only the text line. Include the surrounding padding.
+      boxes.push({ label: box.ariaLabel, rect: new DOMRect(x - 14, y - 14, width + 28, height + 28) });
+    }
+    // On a repeat click or a quick Shift+Tab, the mirror can still be missing a row.
+    if (boxes.length === 1 && runeAnchor?.input === document.activeElement && runeAnchor.canvas === canvas &&
+        runeAnchor.mirror === mirror && runeAnchor.form === form && runeAnchor.user === user && runeAnchor.password === password) {
+      for (const box of runeAnchor.boxes) {
+        if (!boxes.some(b => b.label === box.label)) boxes.push(box);
+      }
+    }
+    if (boxes.length !== 2 || boxes[0].label === boxes[1].label) return;
+    const candidates = tab ? boxes : boxes.filter(box => hits(box.rect, event));
+    if (!tab && candidates.length !== 1) return;
+    runeGesture = { canvas, mirror, form, user, password, boxes, tab, candidates };
+  }
+
+  function runeInputs(input, rune) {
+    const { canvas, mirror, form, user, password, label, rect } = rune;
+    if (input !== document.activeElement || input.ariaLabel !== label || input.hasAttribute("aria-hidden") ||
+        form.nextElementSibling !== mirror || !visible(mirror) || !mirror.hasAttribute("data-rune-a11y") ||
+        !canvas.hasAttribute("data-rune-canvas") ||
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== canvas) return null;
+    // In software rendering mode the event canvas sits over a separate drawing canvas.
+    const underlay = canvas.previousElementSibling;
+    if (!visible(canvas) && !(underlay?.matches("canvas[data-rune-cpu]") && visible(underlay))) return null;
+    const inputs = Array.from(form.elements);
+    if (inputs.length !== 2 || inputs[0] !== user || inputs[1] !== password || !inputs.includes(input) ||
+        !inputs.every(el => el instanceof HTMLInputElement && el.parentElement === form && el.tabIndex === -1 &&
+          !el.closest("[inert]") && !el.matches(":disabled, [readonly]") &&
+          el.checkVisibility({ visibilityProperty: true }) && getComputedStyle(el).opacity === "0")) return null;
+    if (!/^(text|email)$/.test(user.type) || !/^(username|email)$/.test(user.autocomplete) ||
+        password.type !== "password" || password.autocomplete !== "current-password" ||
+        kind(user) !== "username" || kind(password) !== "login" ||
+        (input === user ? password : user).ariaHidden !== "true") return null;
+    return inputs;
+  }
+
   function fields(anchor) {
     if (anchor && (!(anchor instanceof HTMLInputElement) || (!kind(anchor) && anchor.maxLength !== 1))) return null;
-    const inputs = Array.from(document.querySelectorAll("input")).filter(visible);
+    const rune = anchor === runeAnchor?.input ? runeAnchor : null;
+    const inputs = rune ? runeInputs(anchor, rune) : Array.from(document.querySelectorAll("input")).filter(visible);
+    if (!inputs) return null;
     const relevant = inputs.filter(kind);
     const first = anchor || relevant[0];
     if (!first || !inputs.includes(first)) return null;
@@ -61,18 +123,19 @@
     const user = users[0];
     const password = passwords[0];
     if (!password && !user) return null;
-    return { kind: password ? "login" : "username", user, password, boxes: [] };
+    return { kind: password ? "login" : "username", user, password, boxes: [], rune };
   }
 
   async function fill(anchor, id, portalUrl, inlineTarget) {
     const target = inlineTarget || fields(anchor);
-    if (!target) return false;
+    if (!target || (inlineTarget?.rune && fields(anchor)?.rune !== target.rune)) return false;
     const request = ++sequence;
     const result = await chrome.runtime.sendMessage({ type: "fill_choice", id, portalUrl, kind: target.kind });
     if (!result || request !== sequence || document.hidden || location.origin !== pageOrigin) return false;
     if (inlineTarget && (!document.hasFocus() || document.activeElement !== anchor)) return false;
     const now = fields(anchor);
-    if (!now || now.kind !== target.kind || now.password !== target.password || now.user !== target.user ||
+    if (!now || now.rune !== target.rune || now.kind !== target.kind ||
+        now.password !== target.password || now.user !== target.user ||
         now.boxes.length !== target.boxes.length || now.boxes.some((box, i) => box !== target.boxes[i])) return false;
     const writes = [];
     if (now.kind === "otp") {
@@ -84,6 +147,8 @@
       if (now.password) writes.push([now.password, result.password]);
     }
     if (!writes.length) return false;
+    // Editing the focused Rune field clears its peer. Notify the peer first.
+    if (now.rune && anchor === now.user) writes.reverse();
     // Set all values before input handlers can rerender or repurpose a field.
     for (const [input, value] of writes) input.value = value;
     for (const [input] of writes) {
@@ -190,7 +255,7 @@
       closeDropdown();
       return;
     }
-    const rect = activeInput.getBoundingClientRect();
+    const rect = runeAnchor?.rect ?? activeInput.getBoundingClientRect();
     if (rect.width <= 1 || rect.height <= 1) {
       closeDropdown();
       return;
@@ -400,7 +465,8 @@
     if (!target || document.hidden || !document.hasFocus() || !navigator.userActivation.isActive) return;
     const request = sequence;
     const choices = await chrome.runtime.sendMessage({ type: "fill_choices" });
-    if (!choices || request !== sequence || document.activeElement !== input || !visible(input)) return;
+    if (!choices || request !== sequence || document.activeElement !== input) return;
+    if (target.rune ? fields(input)?.rune !== target.rune : !visible(input)) return;
     const candidates = choices.logins.filter((item) => {
       if (target.kind === "otp") return item.has_totp;
       return target.kind === "login" ? item.has_password : item.username;
@@ -412,17 +478,26 @@
   }
 
   // A page can focus a field on load. Wait for a real click or keyboard navigation.
-  document.addEventListener("click", (event) => {
-    if (event.isTrusted && event.target instanceof HTMLInputElement && event.target === document.activeElement) {
-      void suggest(event.target).catch(closeDropdown);
-    }
-  }, true);
+  function suggestAfterGesture(event) {
+    if (!event.isTrusted) return;
+    const input = document.activeElement;
+    const gesture = runeGesture;
+    runeGesture = null;
+    if (!(input instanceof HTMLInputElement)) return;
+    if (gesture && gesture.tab === (event.key === "Tab") && input.form === gesture.form) {
+      const box = gesture.candidates.find(box => box.label === input.ariaLabel);
+      if (!box || event.target !== (gesture.tab ? input : gesture.canvas)) return;
+      if (!gesture.tab && !hits(box.rect, event)) return;
+      runeAnchor = { ...gesture, input, ...box };
+    } else if (event.target !== input) return;
+    void suggest(input).catch(closeDropdown);
+  }
+  document.addEventListener("click", suggestAfterGesture, true);
   document.addEventListener("keyup", (event) => {
-    if (event.isTrusted && event.key === "Tab" && event.target instanceof HTMLInputElement) {
-      void suggest(event.target).catch(closeDropdown);
-    }
+    if (event.key === "Tab") suggestAfterGesture(event);
   }, true);
   document.addEventListener("keydown", (event) => {
+    if (event.isTrusted && event.key === "Tab") captureRuneGesture(event);
     if (!dropdownHost || !event.isTrusted || event.target !== activeInput) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       const down = event.key === "ArrowDown";
@@ -436,14 +511,29 @@
     event.stopImmediatePropagation();
   }, true);
   document.addEventListener("pointerdown", (event) => {
+    if (event.isTrusted && event.button === 0) captureRuneGesture(event);
     if (event.target !== activeInput && event.target !== dropdownHost) closeDropdown();
   }, true);
-  document.addEventListener("focusout", closeDropdown, true);
+  document.addEventListener("focusout", () => {
+    // Opening the extension popup blurs the page but keeps the field active.
+    if (document.activeElement !== runeAnchor?.input) runeAnchor = null;
+    closeDropdown();
+  }, true);
   document.addEventListener("input", closeDropdown, true);
   window.addEventListener("blur", closeDropdown);
-  window.addEventListener("pagehide", closeDropdown);
-  window.addEventListener("resize", closeDropdown);
-  window.addEventListener("scroll", () => { if (dropdownHost) positionDropdown(); }, true);
+
+  function resetPosition() {
+    runeGesture = null;
+    runeAnchor = null;
+    closeDropdown();
+  }
+  window.addEventListener("pagehide", resetPosition);
+  window.addEventListener("resize", resetPosition);
+  window.addEventListener("scroll", (event) => {
+    if (runeAnchor || runeGesture) {
+      if (!(event.target instanceof HTMLInputElement)) resetPosition();
+    } else if (dropdownHost) positionDropdown();
+  }, true);
 
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (sender.url !== chrome.runtime.getURL("popup.html")) return false;

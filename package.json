@@ -9,8 +9,7 @@
     "dev:android": "NAKOPASS_DEV=1 bash scripts/package-android.sh",
     "package:all": "bash scripts/package-all.sh",
     "package:android": "bash scripts/package-android.sh",
-    "package:chrome": "bash scripts/package-chrome.sh",
-    "release:chrome": "bash scripts/release-chrome.sh"
+    "package:chrome": "bash scripts/package-chrome.sh"
   },
   "dependencies": { "libsodium-wrappers": "0.8.4" },
   "devDependencies": { "@types/bun": "1.4.5", "typescript": "5.9.3", "oxlint": "1.95.0" }

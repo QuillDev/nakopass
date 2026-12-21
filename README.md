@@ -8,6 +8,10 @@ Search the whole vault by label, account, folder or domain. Tap a login to open 
 
 Run `bun run package:chrome` first to build `extension/rune/` (the WebAssembly UI bundle and fonts), then use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
 
+On Windows, open `nakopass-updater.exe` from the `chrome-latest` release once after loading the extension. It checks for a new release at sign-in and every 10 minutes, verifies its signature against `clients/pubkey.txt`, and replaces the files in the loaded folder. The extension then reloads itself when no prompt, passkey sign-in or extension page is open. Developer mode must stay on. A reload locks the vault, and open tabs need a refresh. The last result is in `%LOCALAPPDATA%\nakopass-updater\last-check.txt`. The updater does not update itself.
+
+To publish, raise the version in `extension/manifest.json`, commit, and run `bun run release:chrome` (`--dry-run` only builds and signs). It needs `cargo-xwin` and `minisign`.
+
 Matches for the current site appear first, with **Sign in** for passkeys and **Fill** for logins. If a passkey request opens in Chrome instead, check the extension on the same tab before reloading for a handoff reason.
 
 Update Portal first. As the owner, open **Settings → Account → Nakopass → Set up** and choose one master password of at least 15 characters. Use the same password on every Chrome profile and Android device. **Change** requires the current password and locks all clients. Keep a separate way to sign in to Portal for initial setup.

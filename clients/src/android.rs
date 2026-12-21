@@ -27,6 +27,10 @@ fn current_version() -> &'static str {
     option_env!("NAKOPASS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+pub(super) fn version() -> String {
+    current_version().to_owned()
+}
+
 pub(super) fn check_update(handle: AppHandle<State>) {
     if matches!(
         std::env::var("NAKOPASS_NO_AUTO_UPDATE").as_deref(),
@@ -159,17 +163,23 @@ struct Session {
 
 async fn run(action: Action) -> Result<Reply, &'static str> {
     let store = Credentials::system();
-    if let Action::Connect(raw) = action {
-        let url = url::Url::parse(&raw).map_err(|_| "Enter a full HTTPS portal address.")?;
+    let change = if let Action::Connect(ref raw) | Action::ChangePortal(ref raw) = action {
+        let url = url::Url::parse(raw).map_err(|_| "Enter a full HTTPS portal address.")?;
         if url.scheme() != "https"
             || url.origin().ascii_serialization() != raw.trim_end_matches('/')
         {
             return Err("Enter just the HTTPS origin, without a path.");
         }
-        return Ok(Reply::Vault {
-            vault: unlock::locked(url.origin().ascii_serialization()),
-        });
-    }
+        let origin = url.origin().ascii_serialization();
+        if matches!(action, Action::Connect(_)) {
+            return Ok(Reply::Vault {
+                vault: unlock::locked(origin),
+            });
+        }
+        Some(origin)
+    } else {
+        None
+    };
     let client = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(15))
@@ -203,7 +213,7 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
     } else {
         let Some(entry) = store.read(SERVICE).map_err(|_| STORAGE)? else {
             return Ok(Reply::Vault {
-                vault: Vault::default(),
+                vault: change.map(unlock::locked).unwrap_or_default(),
             });
         };
         let origin = entry.account().to_owned();
@@ -211,26 +221,24 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
         // Never reuse a legacy Portal cookie as a vault session.
         let (expires, token) = stored.split_once(':').unwrap_or_default();
         let expires = expires.parse::<u64>().unwrap_or_default();
-        if expires <= now() || token.is_empty() {
-            if !stored.is_empty() {
-                store.write(SERVICE, &origin, b"").map_err(|_| STORAGE)?;
+        let active = expires > now() && !token.is_empty();
+        if !active || change.is_some() || matches!(action, Action::Disconnect) {
+            let next = change.unwrap_or_else(|| origin.clone());
+            if !stored.is_empty() || next != origin {
+                store.write(SERVICE, &next, b"").map_err(|_| STORAGE)?;
+            }
+            if active {
+                let _ = client
+                    .post(format!("{origin}/api/nakopass/lock"))
+                    .header(ORIGIN, &origin)
+                    .header("X-Nako-Client", "android")
+                    .header("X-Nako-Vault", token)
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await;
             }
             return Ok(Reply::Vault {
-                vault: unlock::locked(origin),
-            });
-        }
-        if matches!(action, Action::Disconnect) {
-            store.write(SERVICE, &origin, b"").map_err(|_| STORAGE)?;
-            let _ = client
-                .post(format!("{origin}/api/nakopass/lock"))
-                .header(ORIGIN, &origin)
-                .header("X-Nako-Client", "android")
-                .header("X-Nako-Vault", token)
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await;
-            return Ok(Reply::Vault {
-                vault: unlock::locked(origin),
+                vault: unlock::locked(next),
             });
         }
         (origin, expires, token.to_owned())

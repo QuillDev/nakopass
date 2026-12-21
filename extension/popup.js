@@ -89,7 +89,7 @@ async function snapshot() {
   if (portal.status === "locked") {
     return { origin: connectedPortal, prompt: { host: new URL(connectedPortal).host, password: true } };
   }
-  let message = connected ? (recent && Date.now() - recent.at < 300000 ? recent.message : "")
+  let message = connected ? (recent && (!recent.ok || !recent.passkey) && Date.now() - recent.at < 300000 ? recent.message : "")
     : portal.message || "Connect to Nako Portal.";
   if (connected && state.tabAllowed && tabId !== null) {
     const status = await chrome.tabs.sendMessage(tabId, { type: "passkey_status" }, { frameId: 0 }).catch(() => null);

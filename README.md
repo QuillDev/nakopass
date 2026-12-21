@@ -2,17 +2,19 @@
 
 An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. Chrome can fill matching HTTPS logins. No password generation, editing, or OS passkey provider is enabled yet.
 
+Search the whole vault by label, account, folder or domain. Tap a login to open it. The gear opens **Settings** to lock or refresh the vault, change the portal, or copy the full installed version from the bottom row.
+
 ## Chrome
 
 Run `bun run package:chrome` first to build `extension/rune/` (the WebAssembly UI bundle and fonts), then use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
 
-Click the version next to nakopass to copy the installed Chrome version. If a passkey request opens in Chrome instead, check the extension on the same tab before reloading for a handoff reason.
+Matches for the current site appear first, with **Sign in** for passkeys and **Fill** for logins. If a passkey request opens in Chrome instead, check the extension on the same tab before reloading for a handoff reason.
 
 Update Portal first. As the owner, open **Settings → Account → Nakopass → Set up** and choose one master password of at least 15 characters. Use the same password on every Chrome profile and Android device. **Change** requires the current password and locks all clients. Keep a separate way to sign in to Portal for initial setup.
 
 Connect the extension to your trusted HTTPS Portal origin, check the address and unlock. No signed-in Portal tab or pairing code is needed. Portal checks the password over HTTPS and stores a salted Argon2id hash, not the password. This is access control, not end-to-end encryption.
 
-Start sign-in or passkey creation on the site, including Portal itself. For supported top-level HTTPS requests the extension offers matching passkeys or asks to save a new one. Choose **Use browser** to use another provider. Closing the popup cancels the request. If more than one passkey matches, choose an account. When names match, check the saved time. Unlock once with your master password to use passkeys for up to 24 hours without re-entering it; while unlocked, nakopass sets the WebAuthn user-verification flag unless the site discourages it. You can still preselect a specific passkey in the vault. Search by label, account, folder or domain. Open a login to reveal passwords or copy live one-time codes. Use the import button for unencrypted Bitwarden JSON.
+Start sign-in or passkey creation on the site, including Portal itself. For supported top-level HTTPS requests the extension offers matching passkeys or asks to save a new one. Choose **Use browser** to use another provider. Closing the popup cancels the request. If more than one passkey matches, choose an account. When names match, check the saved time. Unlock once with your master password to use passkeys for up to 24 hours without re-entering it; while unlocked, nakopass sets the WebAuthn user-verification flag unless the site discourages it. You can still preselect a specific passkey in the vault. Open a login to reveal passwords or copy live one-time codes. Use **Settings → Import Bitwarden JSON** for unencrypted Bitwarden JSON.
 
 The Chrome extension does not automatically clear copied passwords, one-time codes or notes. Clear your clipboard and any clipboard history after pasting.
 
@@ -26,11 +28,11 @@ Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emul
 
 To build a release-signed APK and publish an auto-update to GitHub Releases (`android-latest`), run `scripts/release-android.sh` (pass `--dry-run` to build and verify signing locally). It pulls the dedicated Android keystore (`NAKOPASS_ANDROID_KEYSTORE`, `NAKOPASS_ANDROID_KEYSTORE_PASSWORD`) and minisign updater key (`NAKOPASS_UPDATER_KEY`, `NAKOPASS_UPDATER_KEY_PASSWORD`) from the Nako vault, verifies the minisign signature against `clients/pubkey.txt`, uploads the versioned APK, and atomically updates `latest.json`.
 
-Check your trusted HTTPS Portal under **Advanced**, choose **Continue**, and enter the same master password. Select nakopass in Android settings, return to the app, and select **Demo login** to test with sample data. Skip setup or reopen **Autofill** in the vault at any time.
+Check your trusted HTTPS Portal under **Advanced**, choose **Continue**, and enter the same master password. Select nakopass in Android settings, return to the app, and select **Demo login** to test with sample data. Skip setup or reopen **Settings → Set up autofill** at any time.
 
 Android autofill only offers logins with a saved `androidapp://` URI naming that exact app package. A website URL alone never matches a native app. Check the package before trusting it on first use. That choice pins its signing identity on this device. Select a matching login to fill; web forms, unlinked apps and ambiguous fields are not supported. The service does not save entered passwords.
 
-The Android app protects a 15-minute vault session with Android Keystore for the app and autofill, disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Update** button in the header that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
+The Android app protects a 15-minute vault session with Android Keystore for the app and autofill, disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Install update** action in Settings that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
 
 ## Development
 

@@ -7,6 +7,7 @@ struct Account {
     #[cfg(target_arch = "wasm32")]
     name: String,
     label: String,
+    detail: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -19,11 +20,20 @@ pub(super) struct Prompt {
     password: bool,
 }
 
+impl Prompt {
+    fn selected(&self, index: Option<usize>) -> Option<&Account> {
+        match self.accounts.as_slice() {
+            [only] => Some(only),
+            accounts => accounts.get(index?),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Form {
     password: TextEdit,
     reveal: bool,
-    selected: usize,
+    selected: Option<usize>,
 }
 
 fn submit(s: &mut State) {
@@ -39,7 +49,7 @@ fn submit(s: &mut State) {
     if let Some(prompt) = &s.vault.prompt {
         let value = serde_json::json!({
             "password": password,
-            "selected": prompt.accounts.get(s.form.selected).map(|a| &a.name),
+            "selected": prompt.selected(s.form.selected).map(|a| &a.name),
         });
         s.run(Action::Prompt("submit", value.to_string()));
     }
@@ -61,7 +71,14 @@ pub(super) fn locked(origin: String) -> Vault {
 
 pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) -> El {
     let offer = prompt.sign_in || prompt.account.is_some();
-    let (heading, action) = if prompt.sign_in {
+    let multiple = prompt.accounts.len() > 1;
+    let selected = prompt.selected(s.form.selected);
+    let choosing = multiple && !prompt.password;
+    let (heading, action) = if choosing {
+        ("Choose an account", "Sign in")
+    } else if prompt.sign_in && prompt.password {
+        ("Unlock to sign in", "Continue")
+    } else if prompt.sign_in {
         ("Sign in with a passkey?", "Sign in")
     } else if offer {
         ("Save passkey?", "Save passkey")
@@ -83,7 +100,27 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
             .font(TextStyle::new(20., 600.).tracking(-0.5))
             .color(k.c.text_base),
     );
-    if offer {
+    if choosing {
+        intro = intro.child(muted(k, &prompt.host));
+        let mut choices = col().gap(4.);
+        for (index, account) in prompt.accounts.iter().enumerate() {
+            let mut choice = rune_kit::ListRow::new(account.label.clone())
+                .control_size(ControlSize::Large)
+                .leading(icon(&icons::USER, 18.).color(k.c.icon_muted))
+                .selected(s.form.selected == Some(index))
+                .chevron()
+                .disabled(s.busy)
+                .on_press(move |s: &mut State| {
+                    s.form.selected = Some(index);
+                    submit(s);
+                });
+            if let Some(detail) = &account.detail {
+                choice = choice.description(detail.clone());
+            }
+            choices = choices.child(choice.build(k).role("button"));
+        }
+        intro = intro.child(choices);
+    } else if offer {
         let mut identity = col()
             .gap(2.)
             .grow(1.)
@@ -92,7 +129,7 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
         if let Some(label) = prompt
             .account
             .as_ref()
-            .or_else(|| prompt.accounts.get(s.form.selected).map(|a| &a.label))
+            .or_else(|| selected.map(|a| &a.label))
         {
             identity = identity.child(
                 text(label)
@@ -101,7 +138,10 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
                     .truncate(),
             );
         }
-        let mut site = row()
+        if let Some(detail) = selected.and_then(|a| a.detail.as_deref()) {
+            identity = identity.child(muted(k, detail));
+        }
+        let site = row()
             .pt(6.)
             .gap(10.)
             .center_y()
@@ -113,15 +153,6 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
                     .child(icon(&icons::KEY_ROUND, 18.).color(k.c.icon_muted)),
             )
             .child(identity);
-        if prompt.accounts.len() > 1 {
-            let count = prompt.accounts.len();
-            site = site.child(
-                Button::new("Next account")
-                    .variant(Style::Neutral)
-                    .on_press(move |s: &mut State| s.form.selected = (s.form.selected + 1) % count)
-                    .build(k),
-            );
-        }
         intro = intro.child(site);
     } else {
         intro = intro.child(muted(k, &prompt.host));
@@ -133,7 +164,7 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
         .scroll(ScrollSpec::default())
         .gap(16.)
         .child(intro);
-    if prompt.password {
+    if prompt.password && !choosing {
         let input = TextInput::new("master-password", &s.form.password)
             .width(None)
             .label("Master password")
@@ -143,6 +174,7 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
             .revealed(s.form.reveal)
             .disabled(s.busy)
             .on_edit(|s: &mut State| &mut s.form.password)
+            .on_change(|s, _| s.error.clear())
             .on_submit(|s, _| submit(s))
             .trailing(
                 IconButton::new(if s.form.reveal {
@@ -194,11 +226,16 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
     } else {
         buttons
     };
-    content = content.child(buttons.child(button(
-        if s.busy { "Please wait…" } else { action },
-        Style::Submit,
-        submit,
-    )));
+    let buttons = if choosing {
+        buttons
+    } else {
+        buttons.child(button(
+            if s.busy { "Please wait…" } else { action },
+            Style::Submit,
+            submit,
+        ))
+    };
+    content = content.child(buttons);
     if !offer {
         content = content.child(row().justify_end().child(super::action(
             k,

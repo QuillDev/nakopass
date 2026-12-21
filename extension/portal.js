@@ -12,14 +12,14 @@ export async function checkPortal(portalUrl) {
 }
 
 // Only the extension popup submits passwords. Never forward one to a page or a redirect.
-export async function unlock(url, password, scope) {
+export async function unlock(url, password) {
   if (!url.startsWith("https://") || (await chrome.storage.local.get("portalUrl")).portalUrl !== url) {
     throw new Error("Check your HTTPS Portal URL.");
   }
   if (!password) throw new Error("Enter your master password.");
-  const expires = Date.now() + 900000;
+  const expires = Date.now() + 86_400_000;
   const previous = await sessionFor(url);
-  const result = await vaultRequest(url, "nakopass/unlock", { password, scope });
+  const result = await vaultRequest(url, "nakopass/unlock", { password });
   if (!result.ok || !result.data?.token) throw new Error(result.error || "Could not unlock nakopass.");
   await chrome.storage.session.set({ vaultSession: { token: result.data.token, url, expires } });
   if (previous) void vaultRequest(url, "nakopass/lock", {}, previous);

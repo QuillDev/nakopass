@@ -72,9 +72,9 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
         page = page.child(muted(k, &s.origin.text));
     }
     page.child(
-        Button::new("Sign in with Nako")
+        Button::new("Continue")
             .variant(Style::Submit)
-            .trailing_with(|c| icon(&icons::ARROW_UP_RIGHT, 18.).color(c))
+            .trailing_with(|c| icon(&icons::ARROW_RIGHT, 18.).color(c))
             .on_press(State::connect)
             .build(k)
             .w_full()

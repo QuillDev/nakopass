@@ -1,127 +1,109 @@
-/** Nako Portal adapter. The browser owns the session; never copy its cookie into extension storage. */
-async function hasPortalPermission(portalOrigin) {
-  try {
-    return await chrome.permissions.contains({ origins: [`${portalOrigin}/*`] });
-  } catch {
-    return false;
-  }
+/** Vault-only access. Never use the browser's Portal login, even when unlocked. */
+import { toBase64Url } from "./webauthn.js";
+
+export async function sessionFor(url) {
+  const { vaultSession } = await chrome.storage.session.get("vaultSession");
+  return vaultSession?.url === url && vaultSession.expires > Date.now() ? vaultSession.token : null;
 }
 
 export async function checkPortal(portalUrl) {
   if (!portalUrl) return { status: "unconfigured" };
-  const permitted = await hasPortalPermission(portalUrl);
-  if (!permitted) return { status: "permission_required", portalUrl };
-
-  try {
-    const res = await fetch(`${portalUrl}/api/me`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "error",
-      cache: "no-store",
-    });
-    if (!res.ok) return { status: "error", message: `Portal returned HTTP ${res.status}` };
-    const me = await res.json();
-    if (!me || typeof me !== "object") return { status: "error", message: "Unexpected reply from Portal" };
-    if (!me.signed_in) {
-      if (typeof me.origin === "string" && me.origin && me.origin !== portalUrl) {
-        return { status: "wrong_origin", portalUrl, message: `This Portal lives at ${me.origin}. Click Change and use that URL.` };
-      }
-      return { status: "signed_out", portalUrl };
-    }
-    if (me.role !== "owner") return { status: "not_owner", message: "Sign in as the Nako owner to use nakopass" };
-    if (!me.connected) return { status: "offline", message: "Nako agent is offline right now" };
-    return { status: "connected", portalUrl: me.origin || portalUrl };
-  } catch {
-    return { status: "unreachable", message: `Could not reach ${portalUrl}` };
-  }
+  return { status: await sessionFor(portalUrl) ? "connected" : "locked", portalUrl };
 }
 
-export async function listPasskeys(portalUrl, fallback = []) {
-  try {
-    const res = await fetch(`${portalUrl}/api/agent-passkeys`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "error",
-      cache: "no-store",
-    });
-    if (!res.ok) return fallback;
-    const data = await res.json();
-    return Array.isArray(data) ? data : fallback;
-  } catch {
-    return fallback;
+// Only the extension popup submits passwords. Never forward one to a page or a redirect.
+export async function unlock(url, password, scope) {
+  if (!url.startsWith("https://") || (await chrome.storage.local.get("portalUrl")).portalUrl !== url) {
+    throw new Error("Check your HTTPS Portal URL.");
   }
+  if (!password) throw new Error("Enter your master password.");
+  const expires = Date.now() + 900000;
+  const previous = await sessionFor(url);
+  const result = await vaultRequest(url, "nakopass/unlock", { password, scope });
+  if (!result.ok || !result.data?.token) throw new Error(result.error || "Could not unlock nakopass.");
+  await chrome.storage.session.set({ vaultSession: { token: result.data.token, url, expires } });
+  if (previous) void vaultRequest(url, "nakopass/lock", {}, previous);
 }
 
-async function portalPost(portalUrl, path, payload) {
-  let res;
+async function vaultRequest(url, path, payload, token) {
+  let response;
   try {
-    res = await fetch(`${portalUrl}${path}`, {
-      method: "POST",
-      credentials: "include",
-      redirect: "error",
+    response = await fetch(`${url}/api/${path}`, {
+      method: payload === undefined ? "GET" : "POST", credentials: "omit", redirect: "error", cache: "no-store",
       headers: {
-        ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
         "X-Nako-Extension": "1",
+        ...(token && { "X-Nako-Vault": token }),
+        ...(payload !== undefined && { "Content-Type": "application/json" }),
       },
-      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      body: JSON.stringify(payload),
     });
   } catch {
-    return { ok: false, error: `Could not reach Nako Portal at ${portalUrl}` };
+    return { ok: false, error: "Could not reach Nako Portal" };
   }
-  const body = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = body && typeof body.error === "string" ? body.error : `Portal returned HTTP ${res.status}`;
-    return { ok: false, error: res.status === 401 ? "Sign in to Nako Portal and try again" : detail };
+  if (response.status === 401 && token && await sessionFor(url) === token) {
+    await chrome.storage.session.remove("vaultSession");
   }
-  return { ok: true, data: body };
+  const data = await response.json().catch(() => null);
+  if (!response.ok) return { ok: false, status: response.status, error: data?.error || `Portal returned HTTP ${response.status}` };
+  return { ok: true, data };
 }
 
-export function verificationOptions(url, scope) {
-  return portalPost(url, "/api/agent-passkeys/verify/options", scope);
+async function vault(url, path, payload) {
+  const token = await sessionFor(url);
+  if (!token) return { ok: false, error: "Unlock nakopass" };
+  return vaultRequest(url, path, payload, token);
 }
 
-export function savePasskey(url, payload, verification) {
-  if (verification) return portalPost(url, "/api/agent-passkeys/verify/save", { passkey: payload, ...verification });
-  return portalPost(url, "/api/agent-passkeys", payload);
+export async function lock(url) {
+  const token = await sessionFor(url);
+  await chrome.storage.session.remove(["vaultSession", "armedTabs", "lastResult"]);
+  if (token) await vaultRequest(url, "nakopass/lock", {}, token);
 }
 
-export function assertPasskey(url, payload, proof) {
-  if (proof) return portalPost(url, "/api/agent-passkeys/verify/assert", { assertion: payload, proof });
-  return portalPost(url, "/api/agent-passkeys/assert", payload);
+export async function siteDigest(host) {
+  return toBase64Url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(host)));
+}
+
+export async function listPasskeys(url, fallback = []) {
+  const { data } = await vault(url, "agent-passkeys");
+  if (!Array.isArray(data)) return fallback;
+  // Locked suggestions need no account, label, login or plaintext site list.
+  const keys = await Promise.all(data.map(async key => ({
+    site: await siteDigest(key.rp_id), credential_digest: key.credential_digest, is_resident: key.is_resident,
+  })));
+  await chrome.storage.local.set({ hints: { url, keys } });
+  return data;
+}
+
+export function savePasskey(url, payload, verified) {
+  return vault(url, verified ? "nakopass/save" : "agent-passkeys", payload);
+}
+
+export function assertPasskey(url, payload, verified) {
+  return vault(url, verified ? "nakopass/assert" : "agent-passkeys/assert", payload);
 }
 
 export function deletePasskey(url, name) {
-  return portalPost(url, `/api/agent-passkeys/${encodeURIComponent(name)}/remove`);
+  return vault(url, `agent-passkeys/${encodeURIComponent(name)}/remove`, {});
 }
 
-export async function listLogins(portalUrl) {
-  try {
-    const res = await fetch(`${portalUrl}/api/vault-logins`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "error",
-      cache: "no-store",
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
+export async function listLogins(url) {
+  const { data } = await vault(url, "vault-logins");
+  return Array.isArray(data) ? data : [];
 }
 
 export function revealLogin(url, id) {
-  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/secret`, {});
+  return vault(url, `vault-logins/${encodeURIComponent(id)}/secret`, {});
 }
 
 export function getLoginTotp(url, id) {
-  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/totp`, {});
+  return vault(url, `vault-logins/${encodeURIComponent(id)}/totp`, {});
 }
 
 export function deleteLogin(url, id) {
-  return portalPost(url, `/api/vault-logins/${encodeURIComponent(id)}/remove`, {});
+  return vault(url, `vault-logins/${encodeURIComponent(id)}/remove`, {});
 }
 
 export function importBitwarden(url, json) {
-  return portalPost(url, "/api/vault-logins/import/bitwarden", { json });
+  return vault(url, "vault-logins/import/bitwarden", { json });
 }

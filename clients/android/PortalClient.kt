@@ -13,8 +13,8 @@ import java.nio.charset.StandardCharsets
 
 internal data class VaultLogin(val id: String, val label: String, val username: String?, val folder: String?)
 
-internal class PortalSession(val origin: String, private val cookie: String) {
-    fun sameAccount(other: PortalSession) = origin == other.origin && cookie == other.cookie
+internal class PortalSession(val origin: String, private val token: String) {
+    fun sameAccount(other: PortalSession) = origin == other.origin && token == other.token
 
     private fun request(path: String, post: Boolean = false): String? {
         val conn = URL("$origin$path").openConnection() as javax.net.ssl.HttpsURLConnection
@@ -23,7 +23,8 @@ internal class PortalSession(val origin: String, private val cookie: String) {
             conn.connectTimeout = 3000
             conn.readTimeout = 3000
             conn.useCaches = false
-            conn.setRequestProperty("Cookie", cookie)
+            conn.setRequestProperty("X-Nako-Vault", token)
+            conn.setRequestProperty("X-Nako-Client", "android")
             conn.setRequestProperty("Origin", origin)
             conn.setRequestProperty("Accept", "application/json")
             if (post) {
@@ -109,8 +110,11 @@ internal object PortalClient {
         val result = creds.get(key, buildAad(SERVICE, origin))
         if (result.size < 2 || result[0] != "ok") return null
         val secretBytes = result[1] as? ByteArray ?: return null
-        val cookie = String(secretBytes, StandardCharsets.UTF_8)
-        if (cookie.isBlank()) return null
-        return PortalSession(origin.trimEnd('/'), cookie)
+        val stored = String(secretBytes, StandardCharsets.UTF_8)
+        val expires = stored.substringBefore(':').toLongOrNull() ?: return null
+        if (expires <= System.currentTimeMillis() / 1000) return null
+        val token = stored.substringAfter(':', "")
+        if (token.isBlank()) return null
+        return PortalSession(origin.trimEnd('/'), token)
     }
 }

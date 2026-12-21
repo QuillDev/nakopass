@@ -1,4 +1,4 @@
-/** ISOLATED world: request a registration prompt or relay a selected sign-in. */
+/** ISOLATED world: request a passkey prompt or relay a selected sign-in. */
 (() => {
   const LOADED = Symbol.for("nako.pk.bridge.loaded");
   const INIT = Symbol.for("nako.pk.bridge.init");
@@ -8,7 +8,7 @@
   // Only a short, fixed explanation lives in this document. Never display site-provided text.
   const reasons = new Map([
     ["activation", "The page was inactive or the click expired."],
-    ["policy", "The page blocks passkey creation."],
+    ["policy", "The page blocks passkeys."],
     ["external", "The site requested an external authenticator."],
     ["attestation", "The site requested device attestation."],
     ["appid", "The site asked Chrome to check older security keys."],
@@ -36,13 +36,13 @@
       return;
     }
     if (typeof request?.id !== "string" || !request.publicKey ||
-        document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return;
+        document.featurePolicy?.allowsFeature(request.signIn ? "publickey-credentials-get" : "publickey-credentials-create") === false) return;
     event.preventDefault();
     function reply(result) {
       window.dispatchEvent(new CustomEvent(`nakopass:result:${request.id}`, { detail: JSON.stringify(result) }));
     }
     if (pending) return reply({});
-    forward({ id: request.id, publicKey: request.publicKey }, reply);
+    forward({ id: request.id, publicKey: request.publicKey, signIn: request.signIn === true }, reply);
   });
   function forward(request, reply) {
     handoff = null;

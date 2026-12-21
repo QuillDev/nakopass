@@ -1,4 +1,4 @@
-/** MAIN world: suggest saving a new passkey; sign in only after explicit selection. */
+/** MAIN world: offer passkeys on active top-level requests. */
 (() => {
   const LOADED = Symbol.for("nako.pk.hook.loaded");
   const INIT = Symbol.for("nako.pk.hook.init");
@@ -191,8 +191,15 @@
     }
   }
 
-  function browserReason(pk) {
+  function browserReason(pk, signIn) {
     if (!document.hasFocus() || !navigator.userActivation.isActive || document.hidden) return "activation";
+    if (signIn) {
+      if (document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return "policy";
+      if (pk.rpId && pk.rpId !== location.hostname) return "request";
+      if (pk.allowCredentials && (!Array.isArray(pk.allowCredentials) || pk.allowCredentials.length > 128 ||
+          pk.allowCredentials.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024))) return "request";
+      return extensionReason(pk.extensions, false);
+    }
     if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
     if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
     if (pk.attestation && pk.attestation !== "none") return "attestation";
@@ -203,25 +210,27 @@
     return extensionReason(pk.extensions, true);
   }
 
-  // Only registration is automatic. Leave sign-in and other credential types alone.
-  function offerRegistration() {
+  let nativeGet;
+  function offerPasskeys() {
     if (window.top !== window || !isSecureContext || location.protocol !== "https:" || !navigator.credentials) return;
     const credentials = navigator.credentials;
     const nativeCreate = credentials.create.bind(credentials);
+    nativeGet = credentials.get.bind(credentials);
     let busy = false;
-    async function create(options) {
+    async function offer(options, signIn) {
+      const native = signIn ? nativeGet : nativeCreate;
       const pk = options?.publicKey;
       if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent") {
-        return nativeCreate(options);
+        return native(options);
       }
-      const reason = browserReason(pk);
+      const reason = browserReason(pk, signIn);
       if (reason) {
         window.dispatchEvent(new CustomEvent("nakopass:handoff", { detail: reason }));
-        return nativeCreate(options);
+        return native(options);
       }
       if (busy) throw new DOMException("Passkey request already open", "NotAllowedError");
       const checkedAppId = !!pk.extensions?.appidExclude;
-      const publicKey = serializeCreatePublicKey(pk);
+      const publicKey = signIn ? serializeGetPublicKey(pk) : serializeCreatePublicKey(pk);
       const id = crypto.randomUUID();
       const signal = options.signal;
       const timeout = Math.min(pk.timeout || 60000, 120000);
@@ -249,24 +258,26 @@
           signal?.addEventListener("abort", abort, { once: true });
           window.addEventListener("pagehide", abort, { once: true });
           const request = new CustomEvent("nakopass:create", {
-            cancelable: true, detail: JSON.stringify({ id, publicKey }),
+            cancelable: true, detail: JSON.stringify({ id, publicKey, signIn }),
           });
           if (window.dispatchEvent(request)) {
             done();
             resolve({ native: true });
           }
         });
-        if (result.native) return nativeCreate(options);
+        if (result.native) return native(options);
         if (result.duplicate) throw new DOMException("Passkey already saved", "InvalidStateError");
-        if (!result.publicResponse) throw new DOMException("Passkey not saved", "NotAllowedError");
+        if (!result.publicResponse) throw new DOMException("Passkey request canceled", "NotAllowedError");
+        if (signIn) return buildAssertionCredential(result.publicResponse, !!pk.extensions?.appid);
         return buildAttestationCredential(result.publicResponse, checkedAppId);
       } finally {
         busy = false;
       }
     }
-    Object.defineProperty(credentials, "create", { value: create, configurable: true, writable: true });
+    Object.defineProperty(credentials, "create", { value: options => offer(options, false), configurable: true, writable: true });
+    Object.defineProperty(credentials, "get", { value: options => offer(options, true), configurable: true, writable: true });
   }
-  offerRegistration();
+  offerPasskeys();
 
   function serializeGetPublicKey(pk) {
     return {
@@ -343,6 +354,7 @@
   globalThis[INIT] = (channel) => {
     disarmLocal();
     const credentials = navigator.credentials;
+    const browserGet = nativeGet || credentials.get.bind(credentials);
     const previous = Object.getOwnPropertyDescriptor(navigator, "credentials");
     if (previous && !previous.configurable) return false;
 
@@ -357,10 +369,10 @@
           document.featurePolicy?.allowsFeature("publickey-credentials-get") === false || options.mediation === "silent" ||
           extensionReason(pk.extensions, false))) {
         handOffToBrowser();
-        return credentials.get(options);
+        return browserGet(options);
       }
       return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal,
-        pub => buildAssertionCredential(pub, !!appId), () => credentials.get(options));
+        pub => buildAssertionCredential(pub, !!appId), () => browserGet(options));
     }
     // Leave the installed providers untouched. Only route the chosen action for this page.
     const selected = new Proxy(credentials, {

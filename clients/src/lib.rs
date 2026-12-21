@@ -20,6 +20,8 @@ mod platform;
 #[cfg(target_os = "android")]
 mod welcome;
 
+mod unlock;
+
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
@@ -110,7 +112,9 @@ struct Vault {
     logins: Vec<Login>,
     message: String,
     armed: Option<String>,
-    needs_login: bool,
+    prompt: Option<unlock::Prompt>,
+    #[cfg(target_os = "android")]
+    expires: u64,
 }
 
 #[derive(Deserialize)]
@@ -134,12 +138,15 @@ enum Page {
 #[allow(dead_code)]
 enum Action {
     Refresh,
+    #[cfg(target_os = "android")]
+    Unlock(String, String),
+    #[cfg(target_arch = "wasm32")]
+    Prompt(&'static str, String),
     Connect(String),
     Disconnect,
     Remove(String),
     Use(String),
     Cancel,
-    Login(String),
     RevealLogin(String),
     #[cfg(target_arch = "wasm32")]
     FillLogin(String),
@@ -150,6 +157,7 @@ enum Action {
 
 struct State {
     handle: AppHandle<Self>,
+    form: unlock::Form,
     logo: Pixels,
     vault: Vault,
     #[cfg(target_arch = "wasm32")]
@@ -175,6 +183,7 @@ impl State {
                 .expect("bundled logo");
         Self {
             handle,
+            form: unlock::Form::default(),
             logo: Pixels::from_rgba(w, h, rgba),
             vault: Vault::default(),
             #[cfg(target_arch = "wasm32")]
@@ -230,6 +239,7 @@ impl State {
                 if vault.origin.is_empty() && !self.vault.origin.is_empty() {
                     self.origin = TextEdit::new("https://portal.nako.bot");
                 }
+                self.form = unlock::Form::default();
                 self.vault = vault;
             }
             Ok(Reply::Secret { secret }) => {
@@ -716,6 +726,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(title(k, "nakopass"))
         .child(el().grow(1.));
+    if let Some(prompt) = &s.vault.prompt && !matches!(s.page, Page::Connect) {
+        return unlock::view(s, k, page, header, prompt);
+    }
     #[cfg(target_arch = "wasm32")]
     if matches!(s.page, Page::List) {
         let copied = s.copied == "Copied version";
@@ -745,6 +758,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if browsing {
         if cfg!(target_arch = "wasm32") {
             header = header.child(
+                IconButton::new(&icons::LOCK)
+                    .variant(IconButtonVariant::Ghost)
+                    .label("Lock nakopass")
+                    .on_press(|s: &mut State| s.run(Action::Disconnect))
+                    .build(k),
+            ).child(
                 IconButton::new(&icons::ARROW_DOWN_TO_LINE)
                     .variant(IconButtonVariant::Ghost)
                     .label("Import Bitwarden JSON")
@@ -804,16 +823,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .build(k),
             )
             .child(buttons.child(action(k, "Connect", Style::Submit, State::connect)))
-    } else if !v.connected {
-        let mut buttons = row().gap(8.).child(action(k, "Retry", Style::Neutral, |s| {
-            s.run(Action::Refresh)
-        }));
-        if v.needs_login {
-            buttons = buttons.child(action(k, "Sign in", Style::Submit, |s| {
-                s.run(Action::Login(s.vault.origin.clone()))
-            }));
-        }
-        col().gap(12.).child(muted(k, &v.message)).child(buttons)
     } else if let Some(note) = &v.armed {
         col()
             .gap(16.)
@@ -884,7 +893,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .truncate(),
                 )
                 .child(if cfg!(target_os = "android") {
-                    action(k, "Disconnect", Style::Ghost, |s| s.run(Action::Disconnect))
+                    action(k, "Lock", Style::Ghost, |s| s.run(Action::Disconnect))
                 } else {
                     action(k, "Change portal", Style::Ghost, |s| s.page = Page::Connect)
                 }),
@@ -895,7 +904,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
-    let app = input_app(AppSpec::without_init("nakopass", (390., 490.), view));
+    let spec = AppSpec::without_init("nakopass", (390., 490.), view);
+    #[cfg(target_os = "android")]
+    let spec = AppSpec { poll: Some(platform::expire), ..spec };
+    let app = input_app(spec);
     let handle = app.handle();
     app.init(move || State::new(handle)).run();
 }

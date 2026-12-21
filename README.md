@@ -36,6 +36,8 @@ The Android app protects a 15-minute vault session with Android Keystore for the
 
 ## Development
 
+For local iteration run `bun run dev:all`, `bun run dev:chrome`, or `bun run dev:android` (optionally `x86_64`). These replace the local preview files with debug builds. Install [nako-cargo](https://github.com/QuillDev/nako/blob/develop/clients/README.md#run-locally) and its nightly targets to use Kache and compile host build tools with Cranelift on Linux x86-64. LLVM still compiles the WebAssembly and Android code. Plain Cargo works without the helper. Use the `package:*` commands below for optimized builds; development builds refuse release signing keys.
+
 Use Bun, Rust (`wasm32-unknown-unknown` and Android targets), `wasm-bindgen`, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check`, and `bun run package:all` (or `bun run package:chrome` / `bun run package:android` individually). The Chrome archive in `dist/` contains only the unpacked Chrome client. No local checkout of Portal is needed.
 
 To verify compatibility from the Portal server checkout, set `NAKOPASS_EXTENSION_DIR` to the absolute path of this checkout’s `extension` directory and run `bun test gateway/tests/passkey-extension.test.ts` in an isolated test environment. It uses a temporary Portal, vault and Chrome profiles. Do not use a live account for tests.

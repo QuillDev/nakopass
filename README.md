@@ -14,6 +14,8 @@ Connect the extension to your trusted HTTPS Portal origin, check the address and
 
 Start sign-in or passkey creation on the site, including Portal itself. For supported top-level HTTPS requests the extension offers matching passkeys or asks to save a new one. Choose **Use browser** to use another provider. Closing the popup cancels the request. When verification is required, enter the master password in the extension for that operation, even if the vault is unlocked. You can still preselect a specific passkey in the vault. Search by label, account, folder or domain. Open a login to reveal passwords or copy live one-time codes. Use the import button for unencrypted Bitwarden JSON.
 
+The Chrome extension does not automatically clear copied passwords, one-time codes or notes. Clear your clipboard and any clipboard history after pasting.
+
 Chrome needs permission to run the inline picker on HTTPS pages. Reload existing tabs after updating. Click a sign-in or one-time code field and choose a login, or open the extension (Ctrl+Shift+L) and select **Fill**. Only an explicit HTTPS URL with the same host and port matches. Add each sign-in origin to the saved login separately. Autofill skips frames and ambiguous forms, never submits, and does not capture entered passwords or copy codes to the clipboard.
 
 Chrome sends the master password only to the configured Portal, never to the requesting website. It uses a vault-only session instead of a Portal browser cookie. Vault access expires after 15 minutes or a browser restart. Use the lock button to end it sooner. Signing out of Portal is separate. The agent retains its own vault access. Chrome remembers site and credential digests locally to suggest matches while locked.

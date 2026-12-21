@@ -8,6 +8,7 @@ use rune::{
     AppHandle, AppSpec, Cx, El, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text,
 };
 use serde::Deserialize;
+#[cfg(target_os = "android")]
 use std::time::Duration;
 
 #[cfg(target_arch = "wasm32")]
@@ -22,6 +23,7 @@ mod welcome;
 
 mod unlock;
 
+#[cfg(target_os = "android")]
 const SECRET_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
@@ -166,6 +168,8 @@ struct State {
     revealed: Option<RevealedLogin>,
     show_password: bool,
     copied: String,
+    #[cfg(target_arch = "wasm32")]
+    copy_generation: u64,
     query: TextEdit,
     origin: TextEdit,
     all: bool,
@@ -192,6 +196,8 @@ impl State {
             revealed: None,
             show_password: false,
             copied: String::new(),
+            #[cfg(target_arch = "wasm32")]
+            copy_generation: 0,
             query: TextEdit::default(),
             origin: TextEdit::new("https://portal.nako.bot"),
             all: false,
@@ -211,9 +217,7 @@ impl State {
         platform::request(self.handle.clone(), action);
     }
     fn open_login(&mut self, id: String) {
-        self.revealed = None;
-        self.show_password = false;
-        self.copied.clear();
+        self.clear_secret();
         self.page = Page::Login(id.clone());
         self.run(Action::RevealLogin(id));
     }
@@ -246,14 +250,14 @@ impl State {
                 self.page = Page::Login(secret.id.clone());
                 self.revealed = Some(secret);
                 self.show_password = false;
-                self.copied.clear();
+                self.clear_copy();
             }
             Ok(Reply::Totp { id, totp }) => {
                 if let Some(rev) = &mut self.revealed
                     && rev.id == id
                 {
                     rev.totp = Some(totp);
-                    self.copied.clear();
+                    self.clear_copy();
                 }
             }
             Err(err) => {
@@ -267,7 +271,7 @@ impl State {
     fn clear_secret(&mut self) {
         self.revealed = None;
         self.show_password = false;
-        self.copied.clear();
+        self.clear_copy();
     }
     fn connect(&mut self) {
         self.run(Action::Connect(self.origin.text.trim().to_owned()));
@@ -277,11 +281,40 @@ impl State {
         self.clear_secret();
         self.page = Page::List;
     }
+    fn clear_copy(&mut self) {
+        self.copied.clear();
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.copy_generation += 1;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn copy_plain(&mut self, value: String, label: &'static str) {
+        self.clear_copy();
+        let generation = self.copy_generation;
+        self.handle.clone().update(move |_, tx| {
+            tx.copy_then(value, move |s: &mut State, result, _| {
+                if s.copy_generation == generation {
+                    s.copied = match result {
+                        Ok(()) => label,
+                        Err(_) => "Could not copy. Try again.",
+                    }
+                    .to_owned();
+                }
+            });
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn copy_sensitive(&mut self, value: String, label: &'static str) {
+        self.copy_plain(value, label);
+    }
+    #[cfg(target_os = "android")]
     fn copy_plain(&mut self, value: String, label: &'static str) {
         self.copied = label.to_owned();
         let handle = self.handle.clone();
         handle.update(move |_, tx| tx.copy(value));
     }
+    #[cfg(target_os = "android")]
     fn copy_sensitive(&mut self, value: String, label: &'static str) {
         self.copied = label.to_owned();
         let handle = self.handle.clone();

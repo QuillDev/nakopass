@@ -234,9 +234,9 @@ function finishPrompt(request, result) {
 }
 
 function registrationAccount(origin, host, publicKey) {
-  const { rpId } = validateCreateRequest({ publicKey, origin, hostname: host });
+  validateCreateRequest({ publicKey, origin, hostname: host });
   const account = typeof publicKey.user.name === "string" && publicKey.user.name.trim();
-  if (rpId !== host || !account || account.length > 200 || !publicKey.rp?.name ||
+  if (!account || account.length > 200 || !publicKey.rp?.name ||
       /[\u202a-\u202e\u2066-\u2069]/u.test(account) ||
       publicKey.authenticatorSelection?.authenticatorAttachment === "cross-platform") return null;
   return account;
@@ -266,7 +266,7 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
   if (!publicKey?.challenge || publicKey.challenge.length > 65536 || publicKey.excludeCredentials?.length > 128 ||
       publicKey.allowCredentials?.length > 128) return native();
   const { hostname: host } = new URL(origin);
-  const rpId = ((channel || signIn) && publicKey.rpId) || host;
+  const rpId = (channel || signIn ? publicKey.rpId : publicKey.rp?.id?.toLowerCase()) || host;
   const request = {
     source, origin, host, rpId, publicKey, tabId: sender.tab.id, windowId: sender.tab.windowId,
     signIn: Boolean(channel || signIn),
@@ -351,7 +351,7 @@ async function prepare(request, selected) {
       const keys = await listPasskeys(portalUrl, null);
       const digests = new Set(await Promise.all(publicKey.excludeCredentials.map(async id =>
         toBase64Url(await crypto.subtle.digest("SHA-256", fromBase64Url(id))))));
-      const local = keys?.filter(key => key.rp_id === host);
+      const local = keys?.filter(key => key.rp_id === request.rpId);
       if (local?.some(key => digests.has(key.credential_digest))) return finishPrompt(request, { duplicate: true });
       if (!local || local.some(key => !key.credential_digest)) return finishPrompt(request, { native: true });
     }
@@ -366,7 +366,7 @@ async function prepare(request, selected) {
     return finishPrompt(request, result.ok ? { ok: true, publicResponse: result.publicResponse } : {});
   }
   const saved = await savePasskey(portalUrl, body, verified);
-  if (!saved.ok || saved.data?.rp_id !== request.host) throw new Error("Could not save passkey");
+  if (!saved.ok || saved.data?.rp_id !== request.rpId) throw new Error("Could not save passkey");
   finishPrompt(request, { publicResponse: await request.created.attest(request.verified) });
   await listPasskeys(portalUrl);
   await recordSuccess(tabId, `Saved ${request.host} (${request.account})`, saved.data);

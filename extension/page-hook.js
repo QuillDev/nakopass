@@ -1,4 +1,4 @@
-/** MAIN-world click-to-arm WebAuthn hook for create & get. Completely passive whenever disarmed. */
+/** MAIN world: offer passkeys on active top-level requests. */
 (() => {
   const LOADED = Symbol.for("nako.pk.hook.loaded");
   const INIT = Symbol.for("nako.pk.hook.init");
@@ -36,23 +36,26 @@
     return bytes.buffer;
   }
 
-  function buildAttestationCredential(pub) {
+  function buildAttestationCredential(pub, checkedAppId) {
     const rawIdBuf = b64UrlToBuf(pub.rawId);
     const clientDataBuf = b64UrlToBuf(pub.clientDataJSON);
     const attestationBuf = b64UrlToBuf(pub.attestationObject);
     const authDataBuf = b64UrlToBuf(pub.authenticatorData);
     const spkiBuf = b64UrlToBuf(pub.publicKey);
     const transports = Array.isArray(pub.transports) ? pub.transports.slice() : ["internal"];
-    const extResults = pub.clientExtensionResults || {};
+    // nakopass only stores RP-scoped WebAuthn keys, not U2F handles. The worker
+    // checks every excluded ID against this vault before returning a credential.
+    const extResults = { ...pub.clientExtensionResults };
+    if (checkedAppId) extResults.appidExclude = true;
 
     const response = Object.create(AuthenticatorAttestationResponse.prototype);
     Object.defineProperties(response, {
-      clientDataJSON: { value: clientDataBuf, enumerable: true },
-      attestationObject: { value: attestationBuf, enumerable: true },
-      getTransports: { value: () => transports.slice() },
-      getAuthenticatorData: { value: () => authDataBuf.slice(0) },
-      getPublicKey: { value: () => spkiBuf.slice(0) },
-      getPublicKeyAlgorithm: { value: () => pub.publicKeyAlgorithm ?? -7 },
+      clientDataJSON: { value: clientDataBuf, enumerable: true, configurable: true },
+      attestationObject: { value: attestationBuf, enumerable: true, configurable: true },
+      getTransports: { value: () => transports.slice(), enumerable: true, configurable: true, writable: true },
+      getAuthenticatorData: { value: () => authDataBuf.slice(0), enumerable: true, configurable: true, writable: true },
+      getPublicKey: { value: () => spkiBuf.slice(0), enumerable: true, configurable: true, writable: true },
+      getPublicKeyAlgorithm: { value: () => pub.publicKeyAlgorithm ?? -7, enumerable: true, configurable: true, writable: true },
     });
 
     const jsonValue = {
@@ -73,18 +76,20 @@
 
     const cred = Object.create(PublicKeyCredential.prototype);
     Object.defineProperties(cred, {
-      id: { value: pub.id, enumerable: true },
-      rawId: { value: rawIdBuf, enumerable: true },
-      type: { value: "public-key", enumerable: true },
-      authenticatorAttachment: { value: pub.authenticatorAttachment, enumerable: true },
-      response: { value: response, enumerable: true },
-      getClientExtensionResults: { value: () => JSON.parse(JSON.stringify(extResults)) },
-      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)) },
+      id: { value: pub.id, enumerable: true, configurable: true },
+      rawId: { value: rawIdBuf, enumerable: true, configurable: true },
+      type: { value: "public-key", enumerable: true, configurable: true },
+      authenticatorAttachment: { value: pub.authenticatorAttachment, enumerable: true, configurable: true },
+      response: { value: response, enumerable: true, configurable: true },
+      getClientExtensionResults: { value: () => JSON.parse(JSON.stringify(extResults)), enumerable: true, configurable: true, writable: true },
+      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)), enumerable: true, configurable: true, writable: true },
     });
     return cred;
   }
 
-  function buildAssertionCredential(pub) {
+  function buildAssertionCredential(pub, requestedAppId) {
+    // A selected vault passkey always signs for the RP ID, never the legacy AppID.
+    const extResults = requestedAppId ? { appid: false } : {};
     const rawIdBuf = b64UrlToBuf(pub.rawId);
     const clientDataBuf = b64UrlToBuf(pub.clientDataJSON);
     const authDataBuf = b64UrlToBuf(pub.authenticatorData);
@@ -93,10 +98,10 @@
 
     const response = Object.create(AuthenticatorAssertionResponse.prototype);
     Object.defineProperties(response, {
-      clientDataJSON: { value: clientDataBuf, enumerable: true },
-      authenticatorData: { value: authDataBuf, enumerable: true },
-      signature: { value: signatureBuf, enumerable: true },
-      userHandle: { value: userHandleBuf, enumerable: true },
+      clientDataJSON: { value: clientDataBuf, enumerable: true, configurable: true },
+      authenticatorData: { value: authDataBuf, enumerable: true, configurable: true },
+      signature: { value: signatureBuf, enumerable: true, configurable: true },
+      userHandle: { value: userHandleBuf, enumerable: true, configurable: true },
     });
 
     const jsonResponse = {
@@ -111,18 +116,18 @@
       type: "public-key",
       authenticatorAttachment: pub.authenticatorAttachment || "platform",
       response: jsonResponse,
-      clientExtensionResults: {},
+      clientExtensionResults: extResults,
     };
 
     const cred = Object.create(PublicKeyCredential.prototype);
     Object.defineProperties(cred, {
-      id: { value: pub.id, enumerable: true },
-      rawId: { value: rawIdBuf, enumerable: true },
-      type: { value: "public-key", enumerable: true },
-      authenticatorAttachment: { value: pub.authenticatorAttachment || "platform", enumerable: true },
-      response: { value: response, enumerable: true },
-      getClientExtensionResults: { value: () => ({}) },
-      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)) },
+      id: { value: pub.id, enumerable: true, configurable: true },
+      rawId: { value: rawIdBuf, enumerable: true, configurable: true },
+      type: { value: "public-key", enumerable: true, configurable: true },
+      authenticatorAttachment: { value: pub.authenticatorAttachment || "platform", enumerable: true, configurable: true },
+      response: { value: response, enumerable: true, configurable: true },
+      getClientExtensionResults: { value: () => ({ ...extResults }), enumerable: true, configurable: true, writable: true },
+      toJSON: { value: () => JSON.parse(JSON.stringify(jsonValue)), enumerable: true, configurable: true, writable: true },
     });
     return cred;
   }
@@ -161,13 +166,123 @@
             userVerification: pk.authenticatorSelection.userVerification,
           }
         : {},
+      excludeCredentials: (pk.excludeCredentials || []).map(c => bufToB64Url(c.id)),
       extensions: pk.extensions ? { credProps: Boolean(pk.extensions.credProps) } : {},
     };
   }
 
+  // Only handle AppIDs on the caller's own HTTPS origin. Leave other facets
+  // to Chrome. Never fetch a facet list or use an AppID as a vault lookup key.
+  function localAppId(value) {
+    if (typeof value !== "string") return false;
+    const url = URL.parse(value);
+    return url?.protocol === "https:" && !url.username && !url.password && url.origin === location.origin;
+  }
+
+  // Chrome's JSON parsers add false defaults even for an empty extensions object.
+  function extensionReason(extensions, creating) {
+    const legacy = creating ? "appidExclude" : "appid";
+    if (extensions?.[legacy] !== undefined && !localAppId(extensions[legacy])) return "appid";
+    for (const [key, value] of Object.entries(extensions || {})) {
+      if (key === legacy) continue;
+      if (key === "credProps" && (creating || value === false)) continue;
+      if (key === "enforceCredentialProtectionPolicy" && value === false) continue;
+      return "extensions";
+    }
+  }
+
+  function browserReason(pk, signIn) {
+    if (!document.hasFocus() || !navigator.userActivation.isActive || document.hidden) return "activation";
+    if (signIn) {
+      if (document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return "policy";
+      if (pk.rpId && !`.${location.hostname}`.endsWith(`.${pk.rpId}`)) return "request";
+      if (pk.allowCredentials && (!Array.isArray(pk.allowCredentials) || pk.allowCredentials.length > 128 ||
+          pk.allowCredentials.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024))) return "request";
+      return extensionReason(pk.extensions, false);
+    }
+    if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
+    if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
+    if (pk.attestation && pk.attestation !== "none") return "attestation";
+    if (pk.excludeCredentials?.length > 128 ||
+        pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024)) {
+      return "exclusions";
+    }
+    return extensionReason(pk.extensions, true);
+  }
+
+  let nativeGet;
+  function offerPasskeys() {
+    if (window.top !== window || !isSecureContext || location.protocol !== "https:" || !navigator.credentials) return;
+    const credentials = navigator.credentials;
+    const nativeCreate = credentials.create.bind(credentials);
+    nativeGet = credentials.get.bind(credentials);
+    let busy = false;
+    async function offer(options, signIn) {
+      const native = signIn ? nativeGet : nativeCreate;
+      const pk = options?.publicKey;
+      if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent") {
+        return native(options);
+      }
+      const reason = browserReason(pk, signIn);
+      if (reason) {
+        window.dispatchEvent(new CustomEvent("nakopass:handoff", { detail: reason }));
+        return native(options);
+      }
+      if (busy) throw new DOMException("Passkey request already open", "NotAllowedError");
+      const checkedAppId = !!pk.extensions?.appidExclude;
+      const publicKey = signIn ? serializeGetPublicKey(pk) : serializeCreatePublicKey(pk);
+      const id = crypto.randomUUID();
+      const signal = options.signal;
+      const timeout = Math.min(pk.timeout || 60000, 120000);
+      busy = true;
+      try {
+        const result = await new Promise((resolve, reject) => {
+          function done() {
+            clearTimeout(timer);
+            window.removeEventListener(`nakopass:result:${id}`, receive);
+            signal?.removeEventListener("abort", abort);
+            window.removeEventListener("pagehide", abort);
+          }
+          function abort() {
+            done();
+            window.dispatchEvent(new CustomEvent("nakopass:abort", { detail: id }));
+            reject(new DOMException("Passkey request ended", "AbortError"));
+          }
+          function receive(event) {
+            const response = JSON.parse(event.detail);
+            done();
+            resolve(response);
+          }
+          const timer = setTimeout(abort, timeout);
+          window.addEventListener(`nakopass:result:${id}`, receive);
+          signal?.addEventListener("abort", abort, { once: true });
+          window.addEventListener("pagehide", abort, { once: true });
+          const request = new CustomEvent("nakopass:create", {
+            cancelable: true, detail: JSON.stringify({ id, publicKey, signIn }),
+          });
+          if (window.dispatchEvent(request)) {
+            done();
+            resolve({ native: true });
+          }
+        });
+        if (result.native) return native(options);
+        if (result.duplicate) throw new DOMException("Passkey already saved", "InvalidStateError");
+        if (!result.publicResponse) throw new DOMException("Passkey request canceled", "NotAllowedError");
+        if (signIn) return buildAssertionCredential(result.publicResponse, !!pk.extensions?.appid);
+        return buildAttestationCredential(result.publicResponse, checkedAppId);
+      } finally {
+        busy = false;
+      }
+    }
+    Object.defineProperty(credentials, "create", { value: options => offer(options, false), configurable: true, writable: true });
+    Object.defineProperty(credentials, "get", { value: options => offer(options, true), configurable: true, writable: true });
+  }
+  offerPasskeys();
+
   function serializeGetPublicKey(pk) {
     return {
       challenge: bufToB64Url(pk.challenge),
+      userVerification: pk.userVerification,
       rpId: typeof pk.rpId === "string" ? pk.rpId : undefined,
       allowCredentials: Array.isArray(pk.allowCredentials)
         ? pk.allowCredentials
@@ -178,7 +293,7 @@
     };
   }
 
-  function dispatchBridgeRequest(action, publicKey, signal, buildCred) {
+  function dispatchBridgeRequest(action, publicKey, signal, buildCred, native) {
     if (signal?.aborted) {
       return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
     }
@@ -194,6 +309,7 @@
       };
       const onAbort = () => {
         pending.delete(reqId);
+        window.dispatchEvent(new CustomEvent("nakopass:abort", { detail: reqId }));
         cleanupAbort();
         disarmLocal();
         reject(new DOMException("The operation was aborted.", "AbortError"));
@@ -201,6 +317,11 @@
       if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
       pending.set(reqId, {
+        native: () => {
+          cleanupAbort();
+          disarmLocal();
+          resolve(native());
+        },
         resolve: (pub) => {
           cleanupAbort();
           disarmLocal();
@@ -223,39 +344,40 @@
     });
   }
 
-  // Portal authorizes vault access, not a fresh identity check for this site.
+  // An armed sign-in is one-shot, even when an unsupported request goes to Chrome.
   function handOffToBrowser() {
     const channel = activeChannel;
     disarmLocal();
     window.dispatchEvent(new CustomEvent(`${channel}:req`, { detail: JSON.stringify({ action: "native" }) }));
   }
 
-  globalThis[INIT] = (channel, mode = "create") => {
+  globalThis[INIT] = (channel) => {
     disarmLocal();
     const credentials = navigator.credentials;
-    const create = mode === "create";
-    const method = create ? "create" : "get";
+    const browserGet = nativeGet || credentials.get.bind(credentials);
     const previous = Object.getOwnPropertyDescriptor(navigator, "credentials");
     if (previous && !previous.configurable) return false;
 
     function handlePasskey(options) {
       const pk = options?.publicKey;
       if (activeChannel !== channel || !restoreHandler || !pk || options.mediation === "conditional") {
-        return credentials[method](options);
+        return credentials.get(options);
       }
-      const verification = create ? pk.authenticatorSelection?.userVerification : pk.userVerification;
-      if (verification === "required") {
+      const appId = pk.extensions?.appid;
+      if ((pk.userVerification === "required" || appId !== undefined) && (
+          window.top !== window || document.hidden || !document.hasFocus() ||
+          document.featurePolicy?.allowsFeature("publickey-credentials-get") === false || options.mediation === "silent" ||
+          extensionReason(pk.extensions, false))) {
         handOffToBrowser();
-        return credentials[method](options);
+        return browserGet(options);
       }
-      return create
-        ? dispatchBridgeRequest("create", serializeCreatePublicKey(pk), options.signal, buildAttestationCredential)
-        : dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal, buildAssertionCredential);
+      return dispatchBridgeRequest("get", serializeGetPublicKey(pk), options.signal,
+        pub => buildAssertionCredential(pub, !!appId), () => browserGet(options));
     }
     // Leave the installed providers untouched. Only route the chosen action for this page.
     const selected = new Proxy(credentials, {
       get(target, key) {
-        if (key === method) return handlePasskey;
+        if (key === "get") return handlePasskey;
         const value = Reflect.get(target, key, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -267,7 +389,7 @@
     };
     try {
       Object.defineProperty(navigator, "credentials", { configurable: true, value: selected });
-      if (navigator.credentials[method] !== handlePasskey) throw new Error("Provider unavailable");
+      if (navigator.credentials.get !== handlePasskey) throw new Error("Provider unavailable");
     } catch {
       disarmLocal();
       return false;
@@ -283,7 +405,9 @@
       const entry = pending.get(msg.reqId);
       if (!entry) return;
       pending.delete(msg.reqId);
-      if (msg.ok && msg.publicResponse) {
+      if (msg.native) {
+        entry.native();
+      } else if (msg.ok && msg.publicResponse) {
         entry.resolve(msg.publicResponse);
       } else {
         entry.reject(new DOMException(msg.error || "nakopass request failed", "NotAllowedError"));

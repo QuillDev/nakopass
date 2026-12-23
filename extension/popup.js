@@ -1,9 +1,16 @@
+import { unlock } from "./portal.js";
 import init from "./rune/app.js";
 import { normalizePortalOrigin } from "./webauthn.js";
 
 // Bind every action to the tab that opened this popup, even after an async permission prompt.
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-const target = { tabId: tab?.id ?? null, tabUrl: tab?.url ?? "" };
+const tabId = tab?.id ?? null;
+// Programmatically opened popups may not have activeTab. Ask only the top document.
+const page = tabId === null ? null : await chrome.tabs.sendMessage(tabId,
+  { type: "fill_document" }, { frameId: 0 }).catch(() => null);
+const target = { tabId, tabUrl: tab?.url || page?.origin || "" };
+const origin = URL.parse(target.tabUrl)?.origin;
+const documentKey = page?.origin === origin && page?.documentKey;
 
 async function send(message) {
   const result = await chrome.runtime.sendMessage({ ...target, ...message });
@@ -11,25 +18,91 @@ async function send(message) {
   return result;
 }
 
+// Only the isolated extension popup receives the operation and the master password.
+let prompt;
+let pending;
+const port = chrome.runtime.connect({ name: "confirmation" });
+const ready = new Promise(resolve => {
+  const heartbeat = setInterval(() => port.postMessage({}), 20000);
+  port.onDisconnect.addListener(() => {
+    clearInterval(heartbeat);
+    if (prompt) window.close();
+    resolve();
+  });
+  port.onMessage.addListener(message => {
+    prompt = message;
+    if (pending) {
+      pending();
+      pending = null;
+    }
+    resolve();
+  });
+  port.postMessage({ tabId });
+});
+
+function form() {
+  const accounts = prompt.accounts.map(account => ({ ...account }));
+  const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  for (const group of Map.groupBy(accounts, a => a.label).values()) {
+    if (group.length === 1) continue;
+    const saved = a => Number.isFinite(a.saved) ? `Saved ${dates.format(a.saved)}` : null;
+    for (const [date, keys] of Map.groupBy(group, saved)) {
+      keys.forEach((key, i) => {
+        key.detail = date && keys.length === 1 ? date : `Passkey ${i + 1}${date ? ` · ${date}` : ""}`;
+      });
+    }
+  }
+  const picker = accounts.length > 1 ? accounts.reduce((h, a) => h + (a.detail ? 61 : 48), 187) : 0;
+  const height = Math.max(picker, prompt.password ? 342 : 246) + (prompt.host.length > 32 ? 64 : 0);
+  document.documentElement.style.height = document.body.style.height = `${Math.min(560, height)}px`;
+  return JSON.stringify({ kind: "vault", vault: { origin: prompt.url, prompt: { ...prompt, accounts } } });
+}
+
+async function submit(value) {
+  const { password, selected } = JSON.parse(value);
+  if (!prompt) return unlock(connectedPortal, password);
+  if (prompt.password) await unlock(prompt.url, password);
+  await new Promise(resolve => {
+    pending = resolve;
+    port.postMessage({ choice: "save", selected });
+  });
+  return form();
+}
+
+let connectedPortal;
+let expiry;
+
 async function snapshot() {
   const state = await chrome.runtime.sendMessage({ type: "get_state", ...target });
   const { portal, armed, allPasskeys, sitePasskeys, allLogins = [], siteLogins = [] } = state;
+  connectedPortal = state.portalUrl;
   const localKeys = new Set(sitePasskeys.map((p) => p.name));
   const localLogins = new Set(siteLogins.map((l) => l.id));
   const recent = state.notice ?? state.lastResult;
   const connected = portal.status === "connected";
-  const signIn = portal.status === "signed_out" || portal.status === "not_owner";
-  const message = connected ? (recent && Date.now() - recent.at < 300000 ? recent.message : "")
-    : portal.message || (signIn ? "Sign in to Nako Portal in this browser." : "Connect to Nako Portal.");
-  let pending = null;
+  clearTimeout(expiry);
+  if (connected) {
+    // Don't leave a revealed login visible past the vault session.
+    const { vaultSession } = await chrome.storage.session.get("vaultSession");
+    expiry = setTimeout(() => window.close(), (vaultSession?.expires || 0) - Date.now());
+  }
+  if (portal.status === "locked") {
+    return { origin: connectedPortal, prompt: { host: new URL(connectedPortal).host, password: true } };
+  }
+  let message = connected ? (recent && (!recent.ok || !recent.passkey) && Date.now() - recent.at < 300000 ? recent.message : "")
+    : portal.message || "Connect to Nako Portal.";
+  if (connected && state.tabAllowed && tabId !== null) {
+    const status = await chrome.tabs.sendMessage(tabId, { type: "passkey_status" }, { frameId: 0 }).catch(() => null);
+    if (!status) message = "nakopass isn't running on this page. Check site access and reload the tab.";
+    else if (status.handoff) message = `Sent to Chrome. ${status.handoff}`;
+  }
+  let armedNote = null;
   if (armed) {
-    pending = armed.mode === "assert"
-      ? `Choose “Sign in with a passkey” on this page for ${armed.passkeyAccount || armed.passkeyLabel}.`
-      : `Choose “Create a passkey” on this page to save ${armed.label}.`;
+    armedNote = `Choose “Sign in with a passkey” on this page for ${armed.passkeyAccount || armed.passkeyLabel}.`;
   }
   return {
-    origin: state.portalUrl || "", connected, message, needs_login: signIn,
-    site: state.tabAllowed ? state.tabHost : null, label: state.defaultLabel || "nako agent", armed: pending,
+    origin: state.portalUrl || "", connected, message,
+    site: state.tabAllowed ? state.tabHost : null, armed: armedNote,
     keys: allPasskeys.map(({ name, rp_id, label, account }) => ({
       name, rp_id, label, account, here: state.tabAllowed && localKeys.has(name),
     })),
@@ -49,23 +122,41 @@ async function command(action, value) {
     return JSON.stringify({ kind: "totp", id: value, totp: res.data });
   }
   switch (action) {
+    case "refresh":
+      await ready;
+      if (prompt) return form();
+      break;
+    case "submit": {
+      const next = await submit(value);
+      if (next) return next;
+      break;
+    }
+    case "lock": await send({ type: "lock" }); break;
+    case "browser": port.postMessage({ choice: "browser" }); return;
+    case "close": window.close(); return;
     case "connect": {
       const url = normalizePortalOrigin(value);
       if (!url.ok) throw new Error(url.reason);
-      if (!url.isLoopback && !await chrome.permissions.request({ origins: [`${url.origin}/*`] })) {
+      if (!url.origin.startsWith("https://")) throw new Error("Use an HTTPS Portal URL.");
+      if (!await chrome.permissions.request({ origins: [`${url.origin}/*`] })) {
         throw new Error("Allow access to your portal to connect.");
       }
       await send({ type: "set_portal", url: url.origin });
       break;
     }
-    case "login": await chrome.tabs.create({ url: value }); break;
+    case "fill_login": {
+      const filled = documentKey && await chrome.tabs.sendMessage(target.tabId, {
+        type: "popup_fill", id: value, origin, documentKey, portalUrl: connectedPortal,
+      }, { frameId: 0 }).catch(() => false);
+      if (!filled) throw new Error("Focus a matching sign-in field and try again. Reload the page if you just updated.");
+      window.close();
+      break;
+    }
     case "open_import": await chrome.tabs.create({ url: chrome.runtime.getURL("import.html") }); break;
-    case "save": await send({ type: "arm_tab", mode: "create", label: value }); break;
-    case "use": await send({ type: "arm_tab", mode: "assert", passkeyName: value }); break;
+    case "use": await send({ type: "arm_tab", passkeyName: value }); break;
     case "cancel": await send({ type: "disarm_tab" }); break;
     case "remove": await send({ type: "remove_passkey", name: value }); break;
     case "remove_login": await send({ type: "remove_login", id: value }); break;
-    case "refresh": break;
     default: throw new Error("Unknown action");
   }
   return JSON.stringify({ kind: "vault", vault: await snapshot() });

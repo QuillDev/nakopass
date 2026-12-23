@@ -1,47 +1,169 @@
 use super::*;
 use nako_client_api as api;
-use nako_client_contracts::{AgentPasskeyInfo, PortalRole, VaultLoginInfo};
-use reqwest::{
-    Client,
-    header::{COOKIE, ORIGIN},
-    redirect::Policy,
-};
+use nako_client_contracts::{AgentPasskeyInfo, VaultLoginInfo};
+use nako_client_updater::CheckOutcome;
+use reqwest::{Client, header::ORIGIN, redirect::Policy};
 use rune::credentials::Credentials;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const SERVICE: &str = "bot.nako.pass.portal";
 const STORAGE: &str = "Could not access Android secure storage.";
 const NETWORK: &str = "Could not reach portal. Check your connection and retry.";
+const MANIFEST_URL: &str =
+    "https://github.com/QuillDev/nakopass/releases/download/android-latest/latest.json";
+const UPDATER_PUBKEY: &str = include_str!("../pubkey.txt");
+
+static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
+
+struct CheckingGuard;
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        UPDATE_CHECKING.store(false, Ordering::Release);
+    }
+}
+
+fn current_version() -> &'static str {
+    option_env!("NAKOPASS_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub(super) fn version() -> String {
+    current_version().to_owned()
+}
+
+pub(super) fn check_update(handle: AppHandle<State>) {
+    if matches!(
+        std::env::var("NAKOPASS_NO_AUTO_UPDATE").as_deref(),
+        Ok("1" | "true" | "TRUE")
+    ) {
+        return;
+    }
+    let Some(platform) = nako_client_updater::current_platform() else {
+        return;
+    };
+    if UPDATE_CHECKING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _guard = CheckingGuard;
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        let url = std::env::var("NAKOPASS_UPDATE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| MANIFEST_URL.to_owned());
+        let Ok(client) = Client::builder()
+            .user_agent(format!("nakopass/{}", current_version()))
+            .timeout(Duration::from_secs(120))
+            .build()
+        else {
+            return;
+        };
+        let target_apk = std::env::temp_dir().join("update.apk");
+        if let Ok(CheckOutcome::Ready { version, .. }) =
+            rt.block_on(nako_client_updater::check_and_stage_for(
+                &client,
+                &url,
+                UPDATER_PUBKEY,
+                platform,
+                current_version(),
+                &target_apk,
+                "nakopass",
+                None,
+                |_| {},
+            ))
+        {
+            handle.update(move |s, _| {
+                s.update_ready = Some(version);
+            });
+        }
+    });
+}
+
+pub(super) fn install_update(version: &str) -> Result<(), String> {
+    std::fs::write(std::env::temp_dir().join("install.request"), version)
+        .map_err(|_| "Could not start the Android installer.".to_owned())
+}
+
+pub(super) fn setup(state: &mut State, request: &str) {
+    if std::fs::write(std::env::temp_dir().join("setup.request"), request).is_err() {
+        state.error = "Could not open autofill setup.".into();
+    }
+}
 
 pub(super) fn request(handle: AppHandle<State>, action: Action) {
-    let resets_vault = !matches!(action, Action::RevealLogin(_) | Action::Totp(_));
     std::thread::spawn(move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| "Could not start portal connection.")
-            .and_then(|rt| rt.block_on(run(&handle, action)));
-        handle.update(move |s, _| {
-            if result.is_err() && resets_vault {
-                s.vault.keys.clear();
-                s.vault.logins.clear();
-                s.vault.connected = false;
+            .and_then(|rt| rt.block_on(run(action)));
+        let result = match result {
+            Err(LOCKED) => lock_stored_session(),
+            other => other,
+        };
+        handle.update(move |s, tx| {
+            // An expired vault must not reopen when an earlier read completes.
+            if s.vault.prompt.is_some()
+                && matches!(result, Ok(Reply::Secret { .. } | Reply::Totp { .. }))
+            {
+                s.busy = false;
+                return;
             }
             s.finish(result.map_err(String::from));
+            expire(s, 0., tx);
+            if s.vault.connected {
+                tx.wake_at(tx.clock() + s.vault.expires.saturating_sub(now()) as f64);
+            }
         });
     });
 }
 
-async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'static str> {
+const LOCKED: &str = "Unlock nakopass";
+fn lock_stored_session() -> Result<Reply, &'static str> {
     let store = Credentials::system();
-    if matches!(action, Action::Disconnect) {
-        store.delete(SERVICE).map_err(|_| STORAGE)?;
-        return Ok(Reply::Vault {
-            vault: Vault::default(),
-        });
+    let entry = store.read(SERVICE).map_err(|_| STORAGE)?.ok_or(STORAGE)?;
+    let origin = entry.account().to_owned();
+    store.write(SERVICE, &origin, b"").map_err(|_| STORAGE)?;
+    Ok(Reply::Vault {
+        vault: unlock::locked(origin),
+    })
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub(super) fn expire(s: &mut State, _: f64, _: &mut rune::Tx) -> bool {
+    if !s.vault.connected || s.vault.expires > now() {
+        return false;
     }
-    let connecting = matches!(action, Action::Connect(_));
-    let (origin, session) = if let Action::Connect(ref raw) = action {
+    let pending = s.busy;
+    s.finish(Ok(Reply::Vault {
+        vault: unlock::locked(s.vault.origin.clone()),
+    }));
+    s.busy = pending;
+    true
+}
+
+#[derive(Deserialize)]
+struct Session {
+    token: String,
+}
+
+async fn run(action: Action) -> Result<Reply, &'static str> {
+    let store = Credentials::system();
+    let change = if let Action::Connect(ref raw) | Action::ChangePortal(ref raw) = action {
         let url = url::Url::parse(raw).map_err(|_| "Enter a full HTTPS portal address.")?;
         if url.scheme() != "https"
             || url.origin().ascii_serialization() != raw.trim_end_matches('/')
@@ -49,40 +171,78 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'stati
             return Err("Enter just the HTTPS origin, without a path.");
         }
         let origin = url.origin().ascii_serialization();
-        let pending = nako_client_auth::native::begin_signin(&origin)
-            .await
-            .map_err(|_| "Could not start sign-in.")?;
-        let link = pending.browser_url.clone();
-        let (send, opened) = tokio::sync::oneshot::channel();
-        handle.update(move |_, tx| {
-            let _ = send.send(tx.open_url_redacted(&link).is_ok());
-        });
-        if !matches!(opened.await, Ok(true)) {
-            return Err("Could not open your browser.");
-        }
-        let session = pending
-            .finish(Duration::from_secs(120))
-            .await
-            .map_err(|_| "Portal sign-in did not finish. Try again.")?;
-        (origin, session)
-    } else {
-        let Some(entry) = store.read(SERVICE).map_err(|_| STORAGE)? else {
+        if matches!(action, Action::Connect(_)) {
             return Ok(Reply::Vault {
-                vault: Vault::default(),
+                vault: unlock::locked(origin),
             });
-        };
-        (
-            entry.account().to_owned(),
-            std::str::from_utf8(entry.secret())
-                .map_err(|_| STORAGE)?
-                .to_owned(),
-        )
+        }
+        Some(origin)
+    } else {
+        None
     };
     let client = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| NETWORK)?;
+    let (origin, expires, session) = if let Action::Unlock(ref origin, ref password) = action {
+        if password.is_empty() {
+            return Err("Enter your master password.");
+        }
+        let expires = now() + 900;
+        let response = client
+            .post(format!("{origin}/api/nakopass/unlock"))
+            .header(ORIGIN, origin)
+            .header("X-Nako-Client", "android")
+            .json(&serde_json::json!({ "password": password }))
+            .send()
+            .await
+            .map_err(|_| NETWORK)?;
+        match response.status().as_u16() {
+            200 => {}
+            403 => return Err("Incorrect master password. Try again."),
+            409 => return Err("Set your master password in Portal → Settings → Account first."),
+            429 => return Err("Too many attempts. Try again in a minute."),
+            _ => return Err("Could not unlock nakopass. Check your Portal version."),
+        }
+        let Session { token } = response.json().await.map_err(|_| NETWORK)?;
+        store
+            .write(SERVICE, origin, format!("{expires}:{token}").as_bytes())
+            .map_err(|_| STORAGE)?;
+        (origin.clone(), expires, token)
+    } else {
+        let Some(entry) = store.read(SERVICE).map_err(|_| STORAGE)? else {
+            return Ok(Reply::Vault {
+                vault: change.map(unlock::locked).unwrap_or_default(),
+            });
+        };
+        let origin = entry.account().to_owned();
+        let stored = std::str::from_utf8(entry.secret()).map_err(|_| STORAGE)?;
+        // Never reuse a legacy Portal cookie as a vault session.
+        let (expires, token) = stored.split_once(':').unwrap_or_default();
+        let expires = expires.parse::<u64>().unwrap_or_default();
+        let active = expires > now() && !token.is_empty();
+        if !active || change.is_some() || matches!(action, Action::Disconnect) {
+            let next = change.unwrap_or_else(|| origin.clone());
+            if !stored.is_empty() || next != origin {
+                store.write(SERVICE, &next, b"").map_err(|_| STORAGE)?;
+            }
+            if active {
+                let _ = client
+                    .post(format!("{origin}/api/nakopass/lock"))
+                    .header(ORIGIN, &origin)
+                    .header("X-Nako-Client", "android")
+                    .header("X-Nako-Vault", token)
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await;
+            }
+            return Ok(Reply::Vault {
+                vault: unlock::locked(next),
+            });
+        }
+        (origin, expires, token.to_owned())
+    };
 
     if let Action::RevealLogin(id) = action {
         let secret = call(&client, &origin, &session, api::reveal_vault_login(&id)).await?;
@@ -111,24 +271,11 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'stati
         });
     }
 
-    let me = call(&client, &origin, &session, api::get_me()).await?;
-    if !me.signed_in || me.role != Some(PortalRole::Owner) {
-        store.delete(SERVICE).map_err(|_| STORAGE)?;
-        return Err("Sign in as the portal owner to manage your vault.");
-    }
-    if connecting {
-        store
-            .write(SERVICE, &origin, session.as_bytes())
-            .map_err(|_| STORAGE)?;
-    }
     let mut vault = Vault {
         origin,
+        expires,
         ..Default::default()
     };
-    if !me.connected {
-        vault.message = "The agent is offline.".into();
-        return Ok(Reply::Vault { vault });
-    }
     if let Action::Remove(id) = action {
         let removed = call(
             &client,
@@ -177,9 +324,7 @@ async fn run(handle: &AppHandle<State>, action: Action) -> Result<Reply, &'stati
             },
         )
         .collect();
-    let login_rows = call(&client, &vault.origin, &session, api::list_vault_logins())
-        .await
-        .unwrap_or_default();
+    let login_rows = call(&client, &vault.origin, &session, api::list_vault_logins()).await?;
     vault.logins = login_rows
         .into_iter()
         .map(
@@ -217,11 +362,15 @@ async fn call<T: serde::de::DeserializeOwned>(
     let response = call
         .request(client, origin)
         .map_err(|_| NETWORK)?
-        .header(COOKIE, session)
+        .header("X-Nako-Client", "android")
+        .header("X-Nako-Vault", session)
         .header(ORIGIN, origin)
         .send()
         .await
         .map_err(|_| NETWORK)?;
+    if response.status().as_u16() == 401 {
+        return Err(LOCKED);
+    }
     if !response.status().is_success() {
         return Err("Portal rejected this request. Reconnect if your session expired.");
     }

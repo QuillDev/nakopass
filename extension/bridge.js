@@ -1,9 +1,73 @@
-/** ISOLATED-world bridge between the armed MAIN-world WebAuthn hook and the background service worker. */
+/** ISOLATED world: request a passkey prompt or relay a selected sign-in. */
 (() => {
   const LOADED = Symbol.for("nako.pk.bridge.loaded");
   const INIT = Symbol.for("nako.pk.bridge.init");
   if (globalThis[LOADED]) return;
   globalThis[LOADED] = true;
+
+  // Only a short, fixed explanation lives in this document. Never display site-provided text.
+  const reasons = new Map([
+    ["activation", "The page was inactive or the click expired."],
+    ["policy", "The page blocks passkeys."],
+    ["external", "The site requested an external authenticator."],
+    ["attestation", "The site requested device attestation."],
+    ["appid", "The site asked Chrome to check older security keys."],
+    ["extensions", "The site requested an unsupported passkey extension."],
+    ["exclusions", "The site's list of existing keys is unsupported."],
+    ["request", "The site or account didn't match a supported request."],
+    ["portal", "Check your Portal connection and active tab."],
+    ["verification", "Portal verification was unavailable."],
+    ["popup", "Chrome couldn't open the nakopass popup."],
+  ]);
+  let handoff;
+  window.addEventListener("nakopass:handoff", ({ detail }) => {
+    handoff = reasons.get(detail);
+  });
+
+  // The site can request a prompt, but only the extension popup can approve one.
+  let pending;
+  window.addEventListener("nakopass:create", (event) => {
+    if (!chrome.runtime?.id || !event.cancelable || !navigator.userActivation.isActive ||
+        document.hidden || !document.hasFocus()) return;
+    let request;
+    try {
+      request = JSON.parse(event.detail);
+    } catch {
+      return;
+    }
+    if (typeof request?.id !== "string" || !request.publicKey ||
+        document.featurePolicy?.allowsFeature(request.signIn ? "publickey-credentials-get" : "publickey-credentials-create") === false) return;
+    event.preventDefault();
+    function reply(result) {
+      window.dispatchEvent(new CustomEvent(`nakopass:result:${request.id}`, { detail: JSON.stringify(result) }));
+    }
+    if (pending) return reply({});
+    forward({ id: request.id, publicKey: request.publicKey, signIn: request.signIn === true }, reply);
+  });
+  function forward(request, reply) {
+    handoff = null;
+    const port = chrome.runtime.connect({ name: "registration" });
+    pending = { id: request.id, port };
+    port.onMessage.addListener((result) => {
+      if (result.native) handoff = reasons.get(result.reason);
+      pending = null;
+      port.disconnect();
+      reply(result.native ? { native: true } : result);
+    });
+    port.onDisconnect.addListener(() => {
+      pending = null;
+      reply({});
+    });
+    port.postMessage(request);
+  }
+  function cancelPrompt() {
+    pending?.port.disconnect();
+    pending = null;
+  }
+  window.addEventListener("nakopass:abort", (event) => {
+    if (pending?.id === event.detail) cancelPrompt();
+  });
+  window.addEventListener("pagehide", cancelPrompt);
 
   let activeChannel = null;
   let onReq = null;
@@ -21,12 +85,15 @@
   }
 
   window.addEventListener("pagehide", teardown);
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg?.type === "passkey_status" && sender.url === chrome.runtime.getURL("popup.html")) {
+      sendResponse({ handoff });
+    }
     if (msg?.type === "nako_check_arm") sendResponse(activeChannel === msg.channel);
     if (msg && msg.type === "nako_disarm") teardown();
   });
 
-  globalThis[INIT] = (channel, mode = "create") => {
+  globalThis[INIT] = (channel) => {
     teardown();
     activeChannel = channel;
     onReq = (event) => {
@@ -38,22 +105,25 @@
       }
       if (payload.action === "native") {
         teardown();
-        void chrome.runtime.sendMessage({ type: "webauthn_native", channel, mode });
+        void chrome.runtime.sendMessage({ type: "webauthn_native", channel });
         return;
       }
       const reqId = payload.reqId;
-      const action = payload.action === "get" ? "get" : "create";
-      if ((mode === "create" && action !== "create") || (mode === "assert" && action !== "get")) {
-        window.dispatchEvent(new CustomEvent(`${channel}:res`, {
-          detail: JSON.stringify({ reqId, ok: false, error: "nakopass mode mismatch" }),
-        }));
-        return;
-      }
+      if (payload.action !== "get") return;
       // Consume the one-shot listener before the worker starts asynchronous vault work.
       window.removeEventListener(`${channel}:req`, onReq);
+      if (payload.publicKey?.userVerification === "required") {
+        const reply = (result) => {
+          window.dispatchEvent(new CustomEvent(`${channel}:res`, { detail: JSON.stringify({ reqId, ...result }) }));
+          if (activeChannel === channel) teardown();
+        };
+        if (pending) return reply({});
+        forward({ id: reqId, publicKey: payload.publicKey, channel }, reply);
+        return;
+      }
       chrome.runtime.sendMessage(
         {
-          type: action === "get" ? "webauthn_get" : "webauthn_create",
+          type: "webauthn_get",
           channel,
           publicKey: payload.publicKey,
           crossOrigin: Boolean(payload.crossOrigin),

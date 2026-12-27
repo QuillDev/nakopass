@@ -48,6 +48,8 @@ class AutofillAuthActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var target: FillTarget
     private lateinit var signingKey: String
+    @Volatile private var opened: PortalSession? = null
+    private val cancel = android.os.CancellationSignal()
     private val userId by lazy { intent.getParcelableExtra<AutofillId>("user") }
     private val passwordId by lazy { intent.getParcelableExtra<AutofillId>("password") }
     private val otpId by lazy { intent.getParcelableExtra<AutofillId>("otp") }
@@ -57,17 +59,28 @@ class AutofillAuthActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         target = FillTarget(intent.getStringExtra("package") ?: return finish())
         signingKey = intent.getStringExtra("signer") ?: return finish()
-        buildPickerUi()
+        if (PortalClient.readSession(this) != null) return buildPickerUi()
+        UnlockKey.open(this, "Fill with nakopass", cancel) { result ->
+            if (isDestroyed || isFinishing) return@open
+            when (result) {
+                is UnlockKey.Opened.Yes -> { opened = result.session; buildPickerUi() }
+                UnlockKey.Opened.No -> finish()
+                // Only the master password helps now, and the app asks for that.
+                UnlockKey.Opened.Gone -> { startActivity(Intent(this, PassActivity::class.java)); finish() }
+            }
+        }
     }
 
     private fun session(): PortalSession {
         check(signer(target.pkg) == signingKey && acceptsSigner(target.pkg, signingKey))
-        val session = requireNotNull(PortalClient.readSession(this))
+        val session = requireNotNull(opened ?: PortalClient.readSession(this))
         check(session.origin == intent.getStringExtra("origin"))
         return session
     }
 
     override fun onDestroy() {
+        cancel.cancel()
+        opened = null
         executor.shutdownNow()
         super.onDestroy()
     }

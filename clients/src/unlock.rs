@@ -236,6 +236,14 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
         ))
     };
     content = content.child(buttons);
+    #[cfg(target_os = "android")]
+    if s.vault.kept {
+        content = content.child(row().w_full().child(button(
+            "Use fingerprint",
+            Style::Neutral,
+            |s| s.run(Action::Refresh),
+        )));
+    }
     if !offer {
         content = content.child(row().justify_end().child(super::action(
             k,

@@ -32,7 +32,9 @@ Check your trusted HTTPS Portal under **Advanced**, choose **Continue**, and ent
 
 Android autofill only offers logins with a saved `androidapp://` URI naming that exact app package. A website URL alone never matches a native app. Check the package before trusting it on first use. That choice pins its signing identity on this device. Select a matching login to fill; web forms, unlinked apps and ambiguous fields are not supported. The service does not save entered passwords.
 
-The Android app protects a 15-minute vault session with Android Keystore for the app and autofill, disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Install update** action in Settings that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
+On Android 11 or later with a fingerprint enrolled, the master password is needed once. The app keeps its unlock sealed by an Android Keystore key that only a fingerprint can use, and asks for one each time it opens or fills. Locking, a new master password or a newly added fingerprint ends it. This needs a Portal that supports kept unlocks. Without a fingerprint the app keeps a 15-minute session in Android Keystore.
+
+The Android app disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Install update** action in Settings that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
 
 ## Development
 

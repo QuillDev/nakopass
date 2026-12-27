@@ -118,6 +118,9 @@ struct Vault {
     prompt: Option<unlock::Prompt>,
     #[cfg(target_os = "android")]
     expires: u64,
+    /// A fingerprint can open the vault.
+    #[cfg(target_os = "android")]
+    kept: bool,
 }
 
 #[derive(Deserialize)]

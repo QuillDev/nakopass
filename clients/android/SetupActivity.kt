@@ -82,6 +82,11 @@ class SetupActivity : Activity() {
         awaitingSettings = false
     }
 
+    override fun onStop() {
+        if (!isFinishing && !isChangingConfigurations) java.io.File(cacheDir, "unlock.away").writeText("")
+        super.onStop()
+    }
+
     private fun complete() {
         manager?.cancel()
         prefs.edit().putBoolean("done", true).remove("page").apply()

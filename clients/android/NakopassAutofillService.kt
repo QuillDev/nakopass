@@ -51,19 +51,21 @@ class NakopassAutofillService : AutofillService() {
     private fun suggestion(form: FillForm): Dataset? {
         val signer = signer(form.target.pkg) ?: return null
         if (!acceptsSigner(form.target.pkg, signer)) return null
-        val session = PortalClient.readSession(this) ?: return null
-        if (session.matches(form.target, form.otp != null, form.password != null).isEmpty()) return null
+        // While locked, the saved logins can't be read, so this offers to unlock instead.
+        val session = PortalClient.readSession(this)
+        val origin = session?.origin ?: UnlockKey.origin(this)
+        if (session != null && session.matches(form.target, form.otp != null, form.password != null).isEmpty()) return null
         val intent = Intent(this, AutofillAuthActivity::class.java).apply {
             action = UUID.randomUUID().toString()
             putExtra("package", form.target.pkg)
             putExtra("signer", signer)
-            putExtra("origin", session.origin)
+            putExtra("origin", origin)
             putExtra("user", form.username)
             putExtra("password", form.password)
             putExtra("otp", form.otp)
         }
         val auth = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
-        val builder = Dataset.Builder(presentation("nakopass", form.target.pkg))
+        val builder = Dataset.Builder(presentation(if (session == null) "Unlock nakopass" else "nakopass", form.target.pkg))
         form.ids.forEach { builder.setValue(it, null) }
         return builder.setAuthentication(auth.intentSender).build()
     }

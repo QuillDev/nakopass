@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets
 internal data class VaultLogin(val id: String, val label: String, val username: String?, val folder: String?)
 
 internal class PortalSession(val origin: String, private val token: String) {
+    fun seal(context: Context) = UnlockKey.seal(context, origin, token)
+    fun handOff(write: (String, String) -> Boolean) = write(origin, token)
     fun sameAccount(other: PortalSession) = origin == other.origin && token == other.token
 
     private fun request(path: String, post: Boolean = false): String? {
@@ -68,6 +70,7 @@ internal fun JSONObject.stringOrNull(key: String) = if (isNull(key)) null else g
 
 internal object PortalClient {
     private const val SERVICE = "bot.nako.pass.portal"
+    private const val HANDOFF = "bot.nako.pass.handoff"
     private const val KEY_VERSION = "v1"
     private val AAD_DOMAIN = "rune:credentials:android:aad:v1\u0000".toByteArray(StandardCharsets.UTF_8)
 
@@ -90,10 +93,24 @@ internal object PortalClient {
             .array()
     }
 
-    fun readSession(context: Context): PortalSession? {
+    private fun prefix(service: String) = "$KEY_VERSION:${encodeB64Url(service.toByteArray(StandardCharsets.UTF_8))}:"
+
+    fun handOff(context: Context, session: PortalSession) = session.handOff { origin, token ->
+        val key = prefix(HANDOFF) + encodeB64Url(origin.toByteArray(StandardCharsets.UTF_8))
+        val soon = System.currentTimeMillis() / 1000 + 30
+        RuneCredentials.getOrCreate(context.applicationContext)
+            .set(key, buildAad(HANDOFF, origin), "$soon:$token".toByteArray(), prefix(HANDOFF)) == null
+    }
+
+    fun takeHandoff(context: Context): PortalSession? = read(context, HANDOFF).also {
+        RuneCredentials.getOrCreate(context.applicationContext).deletePrefix(prefix(HANDOFF))
+    }
+
+    fun readSession(context: Context) = read(context, SERVICE)
+
+    private fun read(context: Context, service: String): PortalSession? {
         val creds = RuneCredentials.getOrCreate(context.applicationContext)
-        val prefix = "$KEY_VERSION:${encodeB64Url(SERVICE.toByteArray(StandardCharsets.UTF_8))}:"
-        val listed = creds.list(prefix)
+        val listed = creds.list(prefix(service))
         if (listed.size < 2 || listed[0] != "ok") return null
         @Suppress("UNCHECKED_CAST")
         val keys = listed[1] as? Array<String> ?: return null
@@ -107,7 +124,7 @@ internal object PortalClient {
         if (url.scheme != "https" || url.host == null || url.rawUserInfo != null ||
             url.rawPath != "" || url.rawQuery != null || url.rawFragment != null) return null
 
-        val result = creds.get(key, buildAad(SERVICE, origin))
+        val result = creds.get(key, buildAad(service, origin))
         if (result.size < 2 || result[0] != "ok") return null
         val secretBytes = result[1] as? ByteArray ?: return null
         val stored = String(secretBytes, StandardCharsets.UTF_8)

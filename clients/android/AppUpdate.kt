@@ -23,6 +23,10 @@ class AppUpdate(private val activity: PassActivity) : FileObserver(activity.cach
             activity.runOnUiThread { activity.showSetupIfReady() }
             return
         }
+        if (path == "unlock.request") {
+            activity.runOnUiThread { activity.answerUnlock() }
+            return
+        }
         if (path != "install.request") return
         val request = File(activity.cacheDir, path)
         val version = runCatching { request.readText() }.getOrNull()?.trim() ?: return

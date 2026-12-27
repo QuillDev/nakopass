@@ -7,6 +7,9 @@ use rune::credentials::Credentials;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[path = "kept.rs"]
+mod kept;
+
 const SERVICE: &str = "bot.nako.pass.portal";
 const STORAGE: &str = "Could not access Android secure storage.";
 const NETWORK: &str = "Could not reach portal. Check your connection and retry.";
@@ -106,7 +109,15 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
             .map_err(|_| "Could not start portal connection.")
             .and_then(|rt| rt.block_on(run(action)));
         let result = match result {
-            Err(LOCKED) => lock_stored_session(),
+            Err(LOCKED) => {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(kept::clear());
+                }
+                lock_stored_session()
+            }
             other => other,
         };
         handle.update(move |s, tx| {
@@ -145,14 +156,19 @@ fn now() -> u64 {
 }
 
 pub(super) fn expire(s: &mut State, _: f64, _: &mut rune::Tx) -> bool {
-    if !s.vault.connected || s.vault.expires > now() {
+    let left = kept::left();
+    if !s.vault.connected || (s.vault.expires > now() && !left) {
         return false;
     }
+    kept::close();
     let pending = s.busy;
     s.finish(Ok(Reply::Vault {
         vault: unlock::locked(s.vault.origin.clone()),
     }));
     s.busy = pending;
+    if !pending {
+        s.run(Action::Refresh);
+    }
     true
 }
 
@@ -189,12 +205,13 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
         if password.is_empty() {
             return Err("Enter your master password.");
         }
+        let keep = kept::available().await;
         let expires = now() + 900;
         let response = client
             .post(format!("{origin}/api/nakopass/unlock"))
             .header(ORIGIN, origin)
             .header("X-Nako-Client", "android")
-            .json(&serde_json::json!({ "password": password }))
+            .json(&serde_json::json!({ "password": password, "keep": keep }))
             .send()
             .await
             .map_err(|_| NETWORK)?;
@@ -206,11 +223,45 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
             _ => return Err("Could not unlock nakopass. Check your Portal version."),
         }
         let Session { token } = response.json().await.map_err(|_| NETWORK)?;
-        store
-            .write(SERVICE, origin, format!("{expires}:{token}").as_bytes())
-            .map_err(|_| STORAGE)?;
-        (origin.clone(), expires, token)
+        if keep {
+            let Some(open) = kept::seal(&store, origin, &token).await else {
+                lock_on_portal(&client, origin, &token).await;
+                return Err("Could not save this unlock behind your fingerprint. Try again.");
+            };
+            // Autofill reads this entry, so a kept unlock never goes in it.
+            store.write(SERVICE, origin, b"").map_err(|_| STORAGE)?;
+            (open.origin, open.expires, open.token)
+        } else {
+            store
+                .write(SERVICE, origin, format!("{expires}:{token}").as_bytes())
+                .map_err(|_| STORAGE)?;
+            (origin.clone(), expires, token)
+        }
+    } else if change.is_none()
+        && !matches!(action, Action::Disconnect)
+        && let Some(open) = kept::current()
+    {
+        (open.origin, open.expires, open.token)
+    } else if change.is_none() && !matches!(action, Action::Disconnect) && kept::exists().await {
+        let Some(open) = kept::open(&store).await else {
+            let origin = store
+                .read(SERVICE)
+                .map_err(|_| STORAGE)?
+                .map(|entry| entry.account().to_owned())
+                .unwrap_or_default();
+            let mut vault = unlock::locked(origin);
+            vault.kept = kept::exists().await;
+            return Ok(Reply::Vault { vault });
+        };
+        (open.origin, open.expires, open.token)
     } else {
+        // Only locking or changing portal gets here with a kept unlock.
+        if let Some(open) = kept::current() {
+            lock_on_portal(&client, &open.origin, &open.token).await;
+        }
+        if change.is_some() || matches!(action, Action::Disconnect) {
+            kept::clear().await;
+        }
         let Some(entry) = store.read(SERVICE).map_err(|_| STORAGE)? else {
             return Ok(Reply::Vault {
                 vault: change.map(unlock::locked).unwrap_or_default(),
@@ -228,14 +279,7 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
                 store.write(SERVICE, &next, b"").map_err(|_| STORAGE)?;
             }
             if active {
-                let _ = client
-                    .post(format!("{origin}/api/nakopass/lock"))
-                    .header(ORIGIN, &origin)
-                    .header("X-Nako-Client", "android")
-                    .header("X-Nako-Vault", token)
-                    .timeout(Duration::from_secs(3))
-                    .send()
-                    .await;
+                lock_on_portal(&client, &origin, token).await;
             }
             return Ok(Reply::Vault {
                 vault: unlock::locked(next),
@@ -351,6 +395,17 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
         .collect();
     vault.connected = true;
     Ok(Reply::Vault { vault })
+}
+
+async fn lock_on_portal(client: &Client, origin: &str, token: &str) {
+    let _ = client
+        .post(format!("{origin}/api/nakopass/lock"))
+        .header(ORIGIN, origin)
+        .header("X-Nako-Client", "android")
+        .header("X-Nako-Vault", token)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await;
 }
 
 async fn call<T: serde::de::DeserializeOwned>(

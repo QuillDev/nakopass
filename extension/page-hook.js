@@ -171,20 +171,21 @@
     };
   }
 
-  // Only handle AppIDs on the caller's own HTTPS origin. Leave other facets
-  // to Chrome. Never fetch a facet list or use an AppID as a vault lookup key.
-  function localAppId(value) {
+  // Chrome recognizes this exact legacy AppID for Google. Never fetch it or use it as the RP ID.
+  function allowedAppId(value, googleRegistration) {
+    if (googleRegistration && value === "https://www.gstatic.com/securitykey/origins.json") return true;
     if (typeof value !== "string") return false;
     const url = URL.parse(value);
     return url?.protocol === "https:" && !url.username && !url.password && url.origin === location.origin;
   }
 
   // Chrome's JSON parsers add false defaults even for an empty extensions object.
-  function extensionReason(extensions, creating) {
+  function extensionReason(extensions, creating, googleRegistration = false) {
     const legacy = creating ? "appidExclude" : "appid";
-    if (extensions?.[legacy] !== undefined && !localAppId(extensions[legacy])) return "appid";
+    if (extensions?.[legacy] !== undefined && !allowedAppId(extensions[legacy], googleRegistration)) return "appid";
     for (const [key, value] of Object.entries(extensions || {})) {
       if (key === legacy) continue;
+      if (googleRegistration && key === "googleLegacyAppidSupport" && value === false) continue;
       if (key === "credProps" && (creating || value === false)) continue;
       if (key === "enforceCredentialProtectionPolicy" && value === false) continue;
       return "extensions";
@@ -202,12 +203,15 @@
     }
     if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
     if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
-    if (pk.attestation && pk.attestation !== "none") return "attestation";
+    const googleRegistration = pk.rp?.id === "google.com" &&
+      (location.origin === "https://myaccount.google.com" || location.origin === "https://accounts.google.com");
+    // Direct asks for the authenticator's own statement. Ours is still "none" (WebAuthn §8.7).
+    if (pk.attestation && pk.attestation !== "none" && !(googleRegistration && pk.attestation === "direct")) return "attestation";
     if (pk.excludeCredentials?.length > 128 ||
         pk.excludeCredentials?.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024)) {
       return "exclusions";
     }
-    return extensionReason(pk.extensions, true);
+    return extensionReason(pk.extensions, true, googleRegistration);
   }
 
   let nativeGet;

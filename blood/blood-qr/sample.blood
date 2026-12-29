@@ -1,0 +1,142 @@
+namespace qr
+
+// Normalized coordinates: finder centers at (0,0), (1,0), (0,1).
+priv struct Plane { origin: Point, dx: Point, dy: Point, span: f64, gx: f64, gy: f64 }
+
+priv fn Plane.project(p: Plane, x: f64, y: f64) -> Point {
+    let denom = p.span + p.gx * x + p.gy * y
+    let u = x * (1.0 + p.gx) / denom
+    let v = y * (1.0 + p.gy) / denom
+    Point { x: p.origin.x + p.dx.x * u + p.dy.x * v, y: p.origin.y + p.dx.y * u + p.dy.y * v }
+}
+
+priv fn Image.contains(im: Image, p: Point) -> bool {
+    p.x >= 0.0 && p.y >= 0.0 && p.x < im.width.to_f64() && p.y < im.height.to_f64()
+}
+
+// Measure scale along the actual axes instead of the image rows, which
+// overestimate module size when a square is rotated.
+priv fn Image.scale(im: Image, origin: Finder, end: Point) -> f64 {
+    let ray = end.delta(origin.center)
+    let distance = ray.length()
+    let width: f64 = 0.0
+    let directions: [f64; 2] = [-1.0, 1.0]
+    for direction in directions {
+        let color: u8 = 1
+        let changes: u64 = 0
+        let step: f64 = 0.25
+        while step < origin.pitch * 6.0 {
+            let t = direction * step / distance
+            let pt = Point { x: origin.center.x + ray.x * t, y: origin.center.y + ray.y * t }
+            if !im.contains(pt) { break }
+            let pixel = im.at(pt.x.to_u64(), pt.y.to_u64())
+            if pixel != color {
+                changes += 1
+                color = pixel
+                if changes == 3 { break }
+            }
+            step += 0.5
+        }
+        if changes != 3 { return origin.pitch }
+        width += step - 0.25
+    }
+    if width < origin.pitch * 3.5 || width > origin.pitch * 11.0 { return origin.pitch }
+    width / 7.0
+}
+
+// Search for the bottom-right 5x5 alignment target. Prefer the closest full
+// bullseye to avoid a spurious match among data modules on dense symbols.
+priv fn Image.alignment(im: Image, plane: Plane) -> Option<Point> {
+    let t = plane.span - 3.0
+    let center = plane.project(t, t)
+    let dx = plane.project(t + 1.0, t).delta(center)
+    let dy = plane.project(t, t + 1.0).delta(center)
+    let unit = (dx.length() + dy.length()) * 0.5
+    let radius = std.num.min(10.0, 2.0 + plane.span * 0.09)
+    let steps = (radius * 3.0).to_i64()
+    let best: f64 = 3.5
+    let found: Option<Point> = .None
+    let offsets: [i64; 5] = [-2, -1, 0, 1, 2]
+    for j in -steps..=steps {
+        for i in -steps..=steps {
+            let p = Point { x: center.x + i.to_f64() * unit / 3.0, y: center.y + j.to_f64() * unit / 3.0 }
+            if !im.contains(p) || im.at(p.x.to_u64(), p.y.to_u64()) == 0 { continue }
+            let score = (i * i + j * j).to_f64().sqrt() * 0.075
+            for y in offsets {
+                if score >= best { break }
+                for x in offsets {
+                    let pt = Point { x: p.x + dx.x * x.to_f64() + dy.x * y.to_f64(), y: p.y + dx.y * x.to_f64() + dy.y * y.to_f64() }
+                    let dark = x == -2 || x == 2 || y == -2 || y == 2 || (x == 0 && y == 0)
+                    if !im.contains(pt) || (im.at(pt.x.to_u64(), pt.y.to_u64()) == 1) != dark { score += 1.0 }
+                }
+            }
+            if score < best {
+                found = .Some(p)
+                best = score
+            }
+        }
+    }
+    found
+}
+
+priv fn Plane.refine(mut p: Plane, alignment: Point) {
+    let d = alignment.delta(p.origin)
+    let cross = p.dx.cross(p.dy)
+    let a = d.cross(p.dy) / cross
+    let b = p.dx.cross(d) / cross
+    let t = (p.span - 3.0) / p.span
+    if a + b <= 1.1 { return }
+    let k = (2.0 * t - 1.0) / (a + b - 1.0) / t
+    p.gx = a * k - 1.0
+    p.gy = b * k - 1.0
+}
+
+priv fn Image.sample(im: Image, p: Plane, side: u64) -> Option<Vec<u8>> {
+    if p.gx.abs() > 0.45 || p.gy.abs() > 0.45 || p.gx + p.gy < -0.55 { return .None }
+    let clipped: u64 = 0
+    let grid = Grid { side, cells: Vec.with_capacity<u8>(side * side) }
+    for y in 0..side {
+        for x in 0..side {
+            let pt = p.project(x.to_f64() - 3.0, y.to_f64() - 3.0)
+            if im.contains(pt) {
+                grid.cells.push(im.at(pt.x.to_u64(), pt.y.to_u64()))
+            } else {
+                // Let parity recover a few missing modules at a clipped corner.
+                clipped += 1
+                if clipped > side { return .None }
+                grid.cells.push(0)
+            }
+        }
+    }
+    grid.decode()
+}
+
+fn Image.extract(im: Image, a: Finder, b: Finder, c: Finder) -> Option<Vec<u8>> {
+    let dx = b.center.delta(a.center)
+    let dy = c.center.delta(a.center)
+    let ax = im.scale(a, b.center)
+    let ay = im.scale(a, c.center)
+    let bx = im.scale(b, a.center)
+    let cy = im.scale(c, a.center)
+    if ax < 0.5 || ay < 0.5 || bx < 0.5 || cy < 0.5 { return .None }
+    let span = (dx.length() / (ax * bx).sqrt() + dy.length() / (ay * cy).sqrt()) * 0.5
+    if span < 10.0 || span > 195.0 { return .None }
+    let estimate = ((span - 10.0) / 4.0).round().to_i64()
+    let offsets: [i64; 5] = [0, -1, 1, -2, 2]
+    for offset in offsets {
+        let version = estimate + offset
+        if version < 1 || version > 40 { continue }
+        let side = 17 + 4 * version.to_u64()
+        let plane = Plane { origin: a.center, dx, dy, span: (side - 7).to_f64(), gx: 0.0, gy: 0.0 }
+        if move im.sample(plane, side) is .Some(bytes) { return .Some(move bytes) }
+        if version > 1 {
+            plane.gx = std.num.clamp((ax / bx).sqrt() - 1.0, -0.25, 0.25)
+            plane.gy = std.num.clamp((ay / cy).sqrt() - 1.0, -0.25, 0.25)
+            if im.alignment(plane) is .Some(p) {
+                plane.refine(p)
+                if move im.sample(plane, side) is .Some(bytes) { return .Some(move bytes) }
+            }
+        }
+    }
+    .None
+}

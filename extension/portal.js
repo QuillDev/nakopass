@@ -48,9 +48,9 @@ async function vaultRequest(url, path, payload, token) {
   return { ok: true, data };
 }
 
-async function vault(url, path, payload) {
+async function vault(url, path, payload, expectedToken) {
   const token = await sessionFor(url);
-  if (!token) return { ok: false, error: "Unlock nakopass" };
+  if (!token || (expectedToken !== undefined && token !== expectedToken)) return { ok: false, error: "Unlock nakopass" };
   return vaultRequest(url, path, payload, token);
 }
 
@@ -104,6 +104,6 @@ export function deleteLogin(url, id) {
   return vault(url, `vault-logins/${encodeURIComponent(id)}/remove`, {});
 }
 
-export function importBitwarden(url, json) {
-  return vault(url, "vault-logins/import/bitwarden", { json });
+export function importBitwarden(url, json, expectedToken) {
+  return vault(url, "vault-logins/import/bitwarden", { json }, expectedToken);
 }

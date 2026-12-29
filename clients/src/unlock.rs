@@ -4,8 +4,6 @@ use rune_kit::ControlSize;
 
 #[derive(Deserialize)]
 struct Account {
-    #[cfg(target_arch = "wasm32")]
-    name: String,
     label: String,
     detail: Option<String>,
 }
@@ -45,14 +43,6 @@ fn submit(s: &mut State) {
     s.form.reveal = false;
     #[cfg(target_os = "android")]
     s.run(Action::Unlock(s.vault.origin.clone(), password));
-    #[cfg(target_arch = "wasm32")]
-    if let Some(prompt) = &s.vault.prompt {
-        let value = serde_json::json!({
-            "password": password,
-            "selected": prompt.selected(s.form.selected).map(|a| &a.name),
-        });
-        s.run(Action::Prompt("submit", value.to_string()));
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -85,16 +75,6 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
     } else {
         ("Unlock nakopass", "Unlock")
     };
-    #[cfg(target_os = "android")]
-    let head = header;
-    #[cfg(target_arch = "wasm32")]
-    let head = header.child(
-        IconButton::new(&icons::CLOSE)
-            .variant(IconButtonVariant::Ghost)
-            .label("Cancel")
-            .on_press(|s: &mut State| s.run(Action::Prompt("close", String::new())))
-            .build(k),
-    );
     let mut intro = col().gap(7.).child(
         text(heading)
             .font(TextStyle::new(20., 600.).tracking(-0.5))
@@ -218,14 +198,6 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
             .grow(1.)
             .flex_basis(0.)
     };
-    #[cfg(target_arch = "wasm32")]
-    let buttons = if offer {
-        buttons.child(button("Use browser", Style::Neutral, |s| {
-            s.run(Action::Prompt("browser", String::new()))
-        }))
-    } else {
-        buttons
-    };
     let buttons = if choosing {
         buttons
     } else {
@@ -256,5 +228,5 @@ pub(super) fn view(s: &State, k: &Kit, page: El, header: El, prompt: &Prompt) ->
             },
         )));
     }
-    rune_kit::root(page.child(head).child(content), vec![])
+    rune_kit::root(page.child(header).child(content), vec![])
 }

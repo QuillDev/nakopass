@@ -95,15 +95,6 @@ fn login(k: &Kit, login: &Login) -> El {
         .key(format!("login-{id}"))
         .description(details.join(" · "))
         .on_press(move |s: &mut State| s.open_login(id.clone()));
-    #[cfg(target_arch = "wasm32")]
-    if login.here {
-        let id = login.id.clone();
-        return entry
-            .trailing(action(k, "Fill", Style::Neutral, move |s| {
-                s.run(Action::FillLogin(id.clone()))
-            }))
-            .build(k);
-    }
     entry.chevron().build(k).role("button")
 }
 
@@ -172,9 +163,6 @@ fn settings_actions(s: &State, k: &Kit) -> El {
     if !s.error.is_empty() {
         actions = actions.child(error(k, &s.error));
     }
-    #[cfg(target_arch = "wasm32")]
-    let setup = item(k, &icons::ARROW_DOWN_TO_LINE, "Import Bitwarden JSON")
-        .on_press(|s: &mut State| s.run(Action::OpenImport));
     #[cfg(target_os = "android")]
     let setup = item(k, &icons::SLIDERS_HORIZONTAL, "Set up autofill")
         .on_press(|s: &mut State| platform::setup(s, "manual"));

@@ -1,0 +1,10 @@
+Workspace {
+    members: [
+        "popup", "nako-native/native", "nako-native/desktop", "nako-native/platform",
+        "nako-native/linux-host", "nako-native/mac-host", "nako-native/window/host",
+        "nako-native/ui/kit/*", "nako-native/ui/ui",
+        "nako-native/renderer/gfx", "nako-native/renderer/paint", "nako-native/renderer/presenter",
+        "nako-native/renderer/recovery", "nako-native/renderer/vulkan", "nako-native/renderer/metal", "nako-native/renderer/metal_frame"
+    ]
+    toolchain: "0.0.24"
+}

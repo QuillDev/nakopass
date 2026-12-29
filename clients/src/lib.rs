@@ -11,9 +11,6 @@ use serde::Deserialize;
 #[cfg(target_os = "android")]
 use std::time::Duration;
 
-#[cfg(target_arch = "wasm32")]
-#[path = "chrome.rs"]
-mod platform;
 #[cfg(target_os = "android")]
 #[path = "android.rs"]
 mod platform;
@@ -147,8 +144,6 @@ enum Action {
     Refresh,
     #[cfg(target_os = "android")]
     Unlock(String, String),
-    #[cfg(target_arch = "wasm32")]
-    Prompt(&'static str, String),
     Connect(String),
     #[cfg(target_os = "android")]
     ChangePortal(String),
@@ -157,11 +152,8 @@ enum Action {
     Use(String),
     Cancel,
     RevealLogin(String),
-    #[cfg(target_arch = "wasm32")]
-    FillLogin(String),
     Totp(String),
     RemoveLogin(String),
-    OpenImport,
 }
 
 struct State {
@@ -174,8 +166,6 @@ struct State {
     revealed: Option<RevealedLogin>,
     show_password: bool,
     copied: String,
-    #[cfg(target_arch = "wasm32")]
-    copy_generation: u64,
     query: TextEdit,
     origin: TextEdit,
     busy: bool,
@@ -200,8 +190,6 @@ impl State {
             revealed: None,
             show_password: false,
             copied: String::new(),
-            #[cfg(target_arch = "wasm32")]
-            copy_generation: 0,
             query: TextEdit::default(),
             origin: TextEdit::new("https://portal.nako.bot"),
             busy: false,
@@ -294,30 +282,6 @@ impl State {
     }
     fn clear_copy(&mut self) {
         self.copied.clear();
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.copy_generation += 1;
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    fn copy_plain(&mut self, value: String, label: &'static str) {
-        self.clear_copy();
-        let generation = self.copy_generation;
-        self.handle.clone().update(move |_, tx| {
-            tx.copy_then(value, move |s: &mut State, result, _| {
-                if s.copy_generation == generation {
-                    s.copied = match result {
-                        Ok(()) => label,
-                        Err(_) => "Could not copy. Try again.",
-                    }
-                    .to_owned();
-                }
-            });
-        });
-    }
-    #[cfg(target_arch = "wasm32")]
-    fn copy_sensitive(&mut self, value: String, label: &'static str) {
-        self.copy_plain(value, label);
     }
     #[cfg(target_os = "android")]
     fn copy_plain(&mut self, value: String, label: &'static str) {
@@ -691,7 +655,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     rune_kit::root(page.child(content), vec![])
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     let spec = AppSpec::without_init("nakopass", (390., 490.), view);
     #[cfg(target_os = "android")]

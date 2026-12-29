@@ -1,0 +1,146 @@
+namespace authenticator
+
+struct Part { id: u64, count: u64, index: u64, accounts: Vec<Account> }
+
+@derive(std.Json)
+struct Login { username: str, totp: str }
+
+@derive(std.Json)
+struct Item { @std.Json(rename: "type") kind: u64 = 1, id: str, name: str, login: Login }
+
+@derive(std.Json, Eq)
+struct Label { name: str, username: str, skip: str = "" }
+
+@derive(Eq)
+struct Account { label: Label, id: str = "", totp: str = "" }
+
+// Only the two wire types in MigrationPayload and OtpParameters: varints
+// and length-delimited fields. Each cursor is bounded by its own message.
+priv struct Message { bytes: Vec<u8>, offset: u64 = 0, seen: u64 = 0 }
+
+priv fn Message.varint(mut m: Message) -> Option<u64> {
+    let value: u64 = 0
+    for i in 0..10 {
+        if m.offset == m.bytes.len() { return .None }
+        let byte = m.bytes[m.offset].to_u64()
+        m.offset += 1
+        if i == 9 && byte > 1 { return .None }
+        value = value | ((byte & 127) << (i * 7))
+        if byte < 128 { return .Some(value) }
+    }
+    .None
+}
+
+priv fn Message.tag(mut m: Message, repeated: u64) -> Option<u64> {
+    let tag = m.varint() ?? return .None
+    if tag == 0 || tag >= 64 { return .None }
+    let flag: u64 = 1 << tag
+    if tag != repeated && (m.seen & flag) != 0 { return .None }
+    m.seen = m.seen | flag
+    .Some(tag)
+}
+
+priv fn Message.field(mut m: Message) -> Option<Vec<u8>> {
+    let length = m.varint() ?? return .None
+    if length > m.bytes.len() - m.offset { return .None }
+    let start = m.offset
+    m.offset += length
+    .Some(m.bytes.slice(start, m.offset))
+}
+
+// Portal's length limits count UTF-16 units, not the bytes of a UTF-8 label.
+priv fn units(text: str) -> u64 {
+    let length: u64 = 0
+    for c in text.chars() { length += if c > 0xffff { 2 } else { 1 } }
+    length
+}
+
+priv fn account(move bytes: Vec<u8>) -> Option<Account> {
+    let m = Message { bytes: move bytes }
+    let secret: Vec<u8> = []
+    let label = ""
+    let issuer = ""
+    let algorithm: u64 = 0
+    let digits: u64 = 0
+    let kind: u64 = 0
+    while m.offset < m.bytes.len() {
+        let tag = m.tag(0) ?? return .None
+        match tag {
+            10 => { secret = m.field() ?? return .None },
+            18 => { label = (m.field() ?? return .None).to_str() ?? return .None },
+            26 => { issuer = (m.field() ?? return .None).to_str() ?? return .None },
+            32 => { algorithm = m.varint() ?? return .None },
+            40 => { digits = m.varint() ?? return .None },
+            48 => { kind = m.varint() ?? return .None },
+            56 => { let _ = m.varint() ?? return .None }, // HOTP counter
+            _ => return .None,
+        }
+    }
+    let username = label.trim()
+    let name = issuer.trim()
+    let colon = username.find(":") ?? 0
+    if colon > 0 {
+        let prefix = username[0..colon].trim()
+        if name.is_empty() || name == prefix {
+            name = move prefix
+            username = username[colon + 1..username.len()].trim()
+        }
+    }
+    if name.is_empty() { name = username.clone() }
+    if name.is_empty() || secret.is_empty() { return .None }
+    if kind != 2 || algorithm > 3 || digits > 2 {
+        let skip = if kind == 1 { "HOTP" } else { "Unsupported code" }
+        return .Some(Account { label: Label { name: move name, username: move username, skip: move skip } })
+    }
+    let hash = match algorithm { 2 => "SHA256", 3 => "SHA512", _ => "SHA1" }
+    let size: u64 = if digits == 2 { 8 } else { 6 }
+    let key = std.enc.base32_str(secret, .StandardNoPad)
+    let totp = "otpauth://totp/account?secret=$key&algorithm=$hash&digits=$size&period=30"
+    if units(name) > 200 || units(username) > 300 || totp.len() > 2048 {
+        return .Some(Account { label: Label { name: move name, username: move username, skip: "Too long" } })
+    }
+    // Stable across exports. Never target a saved password by name alone.
+    let identity: Vec<str> = [name.clone(), username.clone(), totp.clone()]
+    let digest = std.crypto.sha256(std.json.encode(identity))
+    let id = "ga:${std.enc.base64_str(digest, .UrlNoPad)}"
+    let display = Label { name: move name, username: move username }
+    .Some(Account { label: move display, id: move id, totp: move totp })
+}
+
+priv const PREFIX: str = "otpauth-migration://offline?data="
+
+fn decode_export(text: str) -> Option<Part> {
+    if text.len() > 4096 || !text.starts_with(PREFIX) { return .None }
+    // Decode percent escapes, not form data: a literal base64 '+' is not a space.
+    let data = std.enc.percent_decode_bytes(text[PREFIX.len()..text.len()]) ?? return .None
+    let encoding: std.enc.Base64 = if data.len() % 4 == 0 { .Standard } else { .StandardNoPad }
+    for i in 0..data.len() {
+        if data[i] == '-' { data[i] = '+' }
+        if data[i] == '_' { data[i] = '/' }
+    }
+    let bytes = std.enc.base64_decode_vec(data, encoding) ?? return .None
+    let m = Message { bytes: move bytes }
+    let accounts: Vec<Account> = []
+    let version: u64 = 0
+    let count: u64 = 0
+    let index: u64 = 0
+    let id: u64 = 0
+    while m.offset < m.bytes.len() {
+        let tag = m.tag(10) ?? return .None
+        match tag {
+            10 => {
+                let entry = m.field() ?? return .None
+                accounts.push(account(move entry) ?? return .None)
+            },
+            16 => { version = m.varint() ?? return .None },
+            24 => { count = m.varint() ?? return .None },
+            32 => { index = m.varint() ?? return .None },
+            40 => { id = m.varint() ?? return .None },
+            _ => return .None,
+        }
+    }
+    if accounts.is_empty() || version != 1 || count > 256 || index >= count { return .None }
+    // Negative int32 IDs are sign extended to a ten-byte protobuf varint.
+    if id > 0x7fffffff && id < 0xffffffff80000000 { return .None }
+    .Some(Part { id, count, index, accounts: move accounts })
+}

@@ -1,0 +1,57 @@
+namespace authenticator
+
+@derive(std.Json)
+struct Import { encrypted: bool = false, items: Vec<Item> = [] }
+
+@derive(std.Json)
+pub struct Update {
+    conflict: bool = false, scanned: u64 = 0, count: u64 = 0, next: u64 = 0
+    accounts: Vec<Label> = [], supported: u64 = 0
+}
+
+pub struct Batch {
+    id: u64 = 0, count: u64 = 0
+    parts: Map<u64, Vec<Account>> = Map.new()
+    ready: bool = false, payload: Import = Import {}
+}
+
+/// Keep the original export even if a different code appears between pages.
+pub fn Batch.scan(mut batch: Batch, bytes: [u8]) -> Option<Update> {
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    let part = decode_export(text) ?? return .None
+    .Some(batch.accept(move part))
+}
+
+pub fn Batch.export_json(batch: Batch) -> Option<str> {
+    if !batch.ready || batch.payload.items.is_empty() { return .None }
+    .Some(std.json.encode(batch.payload))
+}
+
+priv fn Batch.accept(mut batch: Batch, move part: Part) -> Update {
+    if batch.count == 0 { batch.id = part.id; batch.count = part.count }
+    if batch.ready || batch.id != part.id || batch.count != part.count { return Update { conflict: true } }
+    if batch.parts.get_view(part.index) is .Some(old) {
+        if old != part.accounts { return Update { conflict: true } }
+    } else {
+        batch.parts.insert(part.index, move part.accounts)
+    }
+    let update = Update { scanned: batch.parts.len(), count: batch.count }
+    for i in 0..batch.count {
+        if !batch.parts.contains(i) { update.next = i + 1; return update }
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..batch.count {
+        let entries = batch.parts.remove(i) ?? []
+        for entry in move entries {
+            if entry.label.skip.is_empty() {
+                if !seen.insert(entry.id.clone()) { continue }
+                let login = Login { username: entry.label.username.clone(), totp: move entry.totp }
+                batch.payload.items.push(Item { id: move entry.id, name: entry.label.name.clone(), login: move login })
+            }
+            update.accounts.push(move entry.label)
+        }
+    }
+    update.supported = batch.payload.items.len()
+    batch.ready = true
+    update
+}

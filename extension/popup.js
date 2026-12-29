@@ -160,6 +160,7 @@ async function command(action, value, selected) {
       break;
     }
     case "open_import": await chrome.tabs.create({ url: chrome.runtime.getURL("import.html") }); break;
+    case "scan": await chrome.tabs.create({ url: chrome.runtime.getURL("scan.html") }); break;
     case "use": await send({ type: "arm_tab", passkeyName: value }); break;
     case "cancel": await send({ type: "disarm_tab" }); break;
     case "remove": await send({ type: "remove_passkey", name: value }); break;

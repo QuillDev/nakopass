@@ -84,6 +84,7 @@ fn State.settings(s: State, mut v: ui.View<Msg>, c: Colors) {
         c.item(mut v, "lock", LOCK, .Lock, "Lock vault", "", .None)
         c.item(mut v, "refresh", REFRESH, .Refresh, "Refresh vault", "", .None)
         c.item(mut v, "import", DOWNLOAD, .Import, "Import Bitwarden JSON")
+        c.item(mut v, "scan", SCAN, .Scan, "Import Google Authenticator")
         v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(c.line) }) })
         c.item(mut v, "portal", PLUG, .Change, "Change portal", host(s.vault.origin))
     }

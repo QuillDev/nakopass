@@ -1,0 +1,59 @@
+namespace qr
+
+priv const ALPHABET: str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+
+priv struct Stream { bytes: Vec<u8>, bit: u64 = 0 }
+
+priv fn Stream.take(mut s: Stream, count: u64) -> Option<u64> {
+    if s.bit + count > s.bytes.len() * 8 { return .None }
+    let v: u64 = 0
+    for _ in 0..count {
+        let b = s.bytes[s.bit / 8].to_u64()
+        v = (v << 1) | ((b >> (7 - s.bit % 8)) & 1)
+        s.bit += 1
+    }
+    .Some(v)
+}
+
+// Return bytes, not a lossy string. ECI changes their interpretation, not their value.
+fn segments(move data: Vec<u8>, version: u64) -> Option<Vec<u8>> {
+    let size: u64 = if version < 10 { 0 } else if version < 27 { 1 } else { 2 }
+    let s = Stream { bytes: move data }
+    let result: Vec<u8> = []
+    while s.bit + 4 <= s.bytes.len() * 8 {
+        let mode = s.take(4) ?? return .None
+        if mode == 0 { break }
+        if mode == 7 {
+            let first = s.take(8) ?? return .None
+            if first >= 224 { return .None }
+            if first >= 128 { let _ = s.take(if first >= 192 { 16 } else { 8 }) ?? return .None }
+            continue
+        }
+        let width = match mode {
+            1 => 10 + 2 * size, 2 => 9 + 2 * size, 4 => if size == 0 { 8 } else { 16 }, _ => return .None,
+        }
+        let left = s.take(width) ?? return .None
+        while left != 0 {
+            if mode == 4 {
+                result.push((s.take(8) ?? return .None).to_u8())
+                left -= 1
+            } else if mode == 2 {
+                let pair = left >= 2
+                let v = s.take(if pair { 11 } else { 6 }) ?? return .None
+                if v >= (if pair { 2025 } else { 45 }) { return .None }
+                if pair { result.push(ALPHABET.byte(v / 45)); left -= 1 }
+                result.push(ALPHABET.byte(v % 45))
+                left -= 1
+            } else {
+                let count = std.num.min(left, 3)
+                let v = s.take(1 + count * 3) ?? return .None
+                let unit: u64 = if count == 3 { 100 } else if count == 2 { 10 } else { 1 }
+                if v >= unit * 10 { return .None }
+                while unit > 0 { result.push(48 + (v / unit % 10).to_u8()); unit /= 10 }
+                left -= count
+            }
+        }
+    }
+    if result.is_empty() { return .None }
+    .Some(move result)
+}

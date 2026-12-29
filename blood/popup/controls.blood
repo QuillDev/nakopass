@@ -16,6 +16,7 @@ const MORE: str = "M4 12h.4M12 12h.4M20 12h.4"
 const SEARCH: str = "m21 21-4.34-4.34M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0"
 const GEAR: str = "M10 2h4l.7 2.5 2.4 1.4 2.5-.6 2 3.5-1.8 1.9v2.6l1.8 1.9-2 3.5-2.5-.6-2.4 1.4L14 22h-4l-.7-2.5-2.4-1.4-2.5.6-2-3.5 1.8-1.9v-2.6L2.4 8.8l2-3.5 2.5.6 2.4-1.4ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
 const DOWNLOAD: str = "M12 17V3m-6 8 6 6 6-6M4 21h16"
+const SCAN: str = "M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M4 12h16"
 const PLUG: str = "M12 22v-5M9 8V2m6 6V2M5 8h14M7 8v4a5 5 0 0 0 10 0V8"
 
 struct Colors { page: ui.Color, ink: ui.Color, muted: ui.Color, fill: ui.Color, line: ui.Color, hover: ui.Color, danger: ui.Color }

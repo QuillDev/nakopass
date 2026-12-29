@@ -1,0 +1,101 @@
+namespace qr
+
+// QR Reed-Solomon over GF(256), primitive polynomial x^8 + x^4 + x^3 + x^2 + 1.
+struct Field { exp: Vec<u8>, log: Vec<u64> }
+
+fn Field.new() -> Field {
+    let exp: Vec<u8> = []
+    let log = Vec.filled<u64>(256, 0)
+    let x: u64 = 1
+    for i in 0..255 {
+        exp.push(x.to_u8())
+        log[x] = i
+        x = x << 1
+        if x > 255 { x = x ^ 0x11d }
+    }
+    Field { exp: move exp, log: move log }
+}
+
+priv fn Field.mul(f: Field, a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 { return 0 }
+    f.exp[(f.log[a.to_u64()] + f.log[b.to_u64()]) % 255]
+}
+
+priv fn Field.inverse(f: Field, a: u8) -> u8 { f.exp[(255 - f.log[a.to_u64()]) % 255] }
+
+priv fn Field.syndromes(f: Field, block: [u8], checks: u64) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for i in 0..checks {
+        let value: u8 = 0
+        for b in block { value = f.mul(value, f.exp[i]) ^ b }
+        result.push(value)
+    }
+    result
+}
+
+priv fn clean(values: [u8]) -> bool {
+    for v in values { if v != 0 { return false } }
+    true
+}
+
+// Berlekamp-Massey. Coefficients are in ascending order of degree.
+priv fn Field.locator(f: Field, s: [u8]) -> Vec<u8> {
+    let poly = Vec.filled<u8>(s.len() + 1, 0)
+    poly[0] = 1
+    let prev = poly.clone()
+    let degree: u64 = 0
+    let shift: u64 = 1
+    let scale: u8 = 1
+    for i in 0..s.len() {
+        let delta = s[i]
+        for j in 1..=degree { delta = delta ^ f.mul(poly[j], s[i - j]) }
+        if delta != 0 {
+            let before = poly.clone()
+            let factor = f.mul(delta, scale)
+            for j in shift..poly.len() { poly[j] = poly[j] ^ f.mul(factor, prev[j - shift]) }
+            if 2 * degree <= i {
+                degree = i + 1 - degree
+                prev = move before
+                scale = f.inverse(delta)
+                shift = 0
+            }
+        }
+        shift += 1
+    }
+    poly.slice(0, degree + 1)
+}
+
+priv fn Field.eval(f: Field, poly: [u8], x: u8) -> u8 {
+    let value: u8 = 0
+    for i in 0..poly.len() { value = f.mul(value, x) ^ poly[poly.len() - 1 - i] }
+    value
+}
+
+fn Field.repair(f: Field, mut block: Vec<u8>, checks: u64) -> bool {
+    let s = f.syndromes(block, checks)
+    if clean(s) { return true }
+    let loc = f.locator(s)
+    let errors = loc.len() - 1
+    if errors == 0 || errors * 2 > checks || block.len() > 255 { return false }
+
+    // Forney's formula: evaluate the low terms of S*locator and the formal
+    // derivative at each inverse error location. Recheck every parity byte.
+    let omega = Vec.filled<u8>(errors, 0)
+    let derivative = Vec.filled<u8>(errors, 0)
+    for i in 0..errors {
+        for j in 0..=i { omega[i] = omega[i] ^ f.mul(loc[j], s[i - j]) }
+        if i % 2 == 0 { derivative[i] = loc[i + 1] }
+    }
+    let found: u64 = 0
+    for i in 0..block.len() {
+        let x = f.exp[i]
+        let z = f.inverse(x)
+        if f.eval(loc, z) != 0 { continue }
+        let divisor = f.eval(derivative, z)
+        if divisor == 0 { return false }
+        let at = block.len() - 1 - i
+        block[at] = block[at] ^ f.mul(f.mul(x, f.eval(omega, z)), f.inverse(divisor))
+        found += 1
+    }
+    found == errors && clean(f.syndromes(block, checks))
+}

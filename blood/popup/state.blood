@@ -38,7 +38,7 @@ enum Page { List, Settings, Connect, Detail(u64), DeleteLogin(u64), DeleteKey(u6
 enum Msg {
     Search(ui.FieldChange), Clear, Origin(ui.FieldChange), Password(ui.FieldChange), Eye, Submit, Choose(u64)
     Settings, Change, Connect, Back, Open(u64), DeleteLogin(u64), DeleteKey(u64), Delete
-    Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, RefreshCode
+    Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, Scan, RefreshCode
     CopyUser, CopyPassword, CopyCode, CopyNotes, CopyVersion
 }
 
@@ -131,6 +131,7 @@ fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
         .Refresh => s.ask("refresh")
         .Lock => s.ask("lock")
         .Import => s.ask("open_import")
+        .Scan => s.ask("scan")
         .Use(i) => s.ask("use", s.vault.keys[i].name.clone())
         .Cancel => s.ask("cancel")
         .Fill(i) => s.ask("fill_login", s.vault.logins[i].id.clone())

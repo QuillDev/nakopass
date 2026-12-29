@@ -1,0 +1,132 @@
+namespace qr
+
+// A sampled QR Model 2 symbol. One byte per module, 1 for ink, no quiet zone.
+struct Grid { side: u64, cells: Vec<u8> }
+
+priv fn Grid.bit(g: Grid, x: u64, y: u64) -> u64 { g.cells[y * g.side + x].to_u64() }
+
+priv fn bch(value: u64, bits: u64, generator: u64) -> u64 {
+    let remainder = value
+    for _ in 0..bits {
+        remainder = remainder << 1
+        if (remainder >> bits) != 0 { remainder = remainder ^ generator }
+    }
+    (value << bits) | remainder
+}
+
+priv fn Grid.format(g: Grid) -> Option<u64> {
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..15 {
+        let pos = if i < 6 { i } else { i + 1 }
+        let bit = if i < 8 { g.bit(8, pos) } else { g.bit(if i == 8 { 7 } else { 14 - i }, 8) }
+        let other = if i < 8 { g.bit(g.side - 1 - i, 8) } else { g.bit(8, g.side - 15 + i) }
+        a = a | (bit << i)
+        b = b | (other << i)
+    }
+    let best: Option<u64> = .None
+    let distance: u64 = 4
+    for value in 0..32 {
+        let pattern = bch(value, 10, 0x537) ^ 0x5412
+        let diff = std.num.min((a ^ pattern).popcount(), (b ^ pattern).popcount())
+        if diff < distance { distance = diff; best = .Some(value) }
+    }
+    best
+}
+
+priv fn Grid.valid_version(g: Grid, version: u64) -> bool {
+    if version < 7 { return true }
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..18 {
+        let x = g.side - 11 + i % 3
+        a = a | (g.bit(x, i / 3) << i)
+        b = b | (g.bit(i / 3, x) << i)
+    }
+    let pattern = bch(version, 12, 0x1f25)
+    (a ^ pattern).popcount() <= 3 || (b ^ pattern).popcount() <= 3
+}
+
+priv fn invert(mask: u64, x: u64, y: u64) -> bool {
+    let p = x * y
+    match mask {
+        0 => (x + y) % 2 == 0,
+        1 => y % 2 == 0,
+        2 => x % 3 == 0,
+        3 => (x + y) % 3 == 0,
+        4 => (x / 3 + y / 2) % 2 == 0,
+        5 => p % 2 + p % 3 == 0,
+        6 => (p % 2 + p % 3) % 2 == 0,
+        _ => ((x + y) % 2 + p % 3) % 2 == 0,
+    }
+}
+
+priv fn reserved(side: u64, version: u64) -> Vec<u8> {
+    let cells = Vec.filled<u8>(side * side, 0)
+    for y in 0..side {
+        for x in 0..side {
+            let finder = (x < 9 && y < 9) || (x < 9 && y >= side - 8) || (y < 9 && x >= side - 8)
+            let info = version >= 7 && ((x < 6 && y >= side - 11) || (y < 6 && x >= side - 11))
+            if finder || info || x == 6 || y == 6 { cells[y * side + x] = 1 }
+        }
+    }
+    if version == 1 { return cells }
+    let count = version / 7 + 2
+    let step = if version == 32 { 26 } else { (version * 4 + count * 2 + 1) / (count * 2 - 2) * 2 }
+    let centers: Vec<u64> = [6]
+    for i in 0..count - 1 { centers.push(side - 7 - i * step) }
+    for x in centers {
+        for y in centers {
+            if (x == 6 && (y == 6 || y == side - 7)) || (y == 6 && x == side - 7) { continue }
+            for j in y - 2..=y + 2 {
+                for i in x - 2..=x + 2 { cells[j * side + i] = 1 }
+            }
+        }
+    }
+    cells
+}
+
+priv fn Grid.read(g: Grid) -> Option<Vec<u8>> {
+    let version = (g.side - 17) / 4
+    if !g.valid_version(version) { return .None }
+    let format = g.format() ?? return .None
+    let skip = reserved(g.side, version)
+    let raw: Vec<u8> = []
+    let byte: u8 = 0
+    let bits: u64 = 0
+    let right = g.side - 1
+    let up = true
+    while right > 0 {
+        if right == 6 { right -= 1 }
+        for row in 0..g.side {
+            let y = if up { g.side - 1 - row } else { row }
+            for j in 0..2 {
+                let x = right - j
+                let index = y * g.side + x
+                if skip[index] != 0 { continue }
+                let value = g.cells[index]
+                byte = (byte << 1) | (if invert(format % 8, x, y) { value ^ 1 } else { value })
+                bits += 1
+                if bits == 8 { raw.push(byte); bits = 0; byte = 0 }
+            }
+        }
+        if right < 2 { break }
+        right -= 2
+        up = !up
+    }
+    let bytes = unpack(raw, version, format / 8) ?? return .None
+    segments(move bytes, version)
+}
+
+fn Grid.decode(mut g: Grid) -> Option<Vec<u8>> {
+    if move g.read() is .Some(bytes) { return .Some(move bytes) }
+    // A reflected camera frame reverses the axes of the sampled symbol.
+    for y in 0..g.side {
+        for x in 0..y {
+            let saved = g.cells[y * g.side + x]
+            g.cells[y * g.side + x] = g.cells[x * g.side + y]
+            g.cells[x * g.side + y] = saved
+        }
+    }
+    g.read()
+}

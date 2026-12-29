@@ -172,35 +172,38 @@
   }
 
   // Chrome recognizes this exact legacy AppID for Google. Never fetch it or use it as the RP ID.
-  function allowedAppId(value, googleRegistration) {
-    if (googleRegistration && value === "https://www.gstatic.com/securitykey/origins.json") return true;
+  function allowedAppId(value, googleRequest) {
+    if (googleRequest && value === "https://www.gstatic.com/securitykey/origins.json") return true;
     if (typeof value !== "string") return false;
     const url = URL.parse(value);
     return url?.protocol === "https:" && !url.username && !url.password && url.origin === location.origin;
   }
 
   // Chrome's JSON parsers add false defaults even for an empty extensions object.
-  function extensionReason(extensions, creating, googleRegistration = false) {
+  function extensionReason(extensions, creating, googleRequest = false) {
     const legacy = creating ? "appidExclude" : "appid";
-    if (extensions?.[legacy] !== undefined && !allowedAppId(extensions[legacy], googleRegistration)) return "appid";
+    if (extensions?.[legacy] !== undefined && !allowedAppId(extensions[legacy], googleRequest)) return "appid";
     for (const [key, value] of Object.entries(extensions || {})) {
       if (key === legacy) continue;
-      if (googleRegistration && key === "googleLegacyAppidSupport" && value === false) continue;
+      if (googleRequest && key === "googleLegacyAppidSupport" && value === false) continue;
       if (key === "credProps" && (creating || value === false)) continue;
       if (key === "enforceCredentialProtectionPolicy" && value === false) continue;
       return "extensions";
     }
   }
 
+  function signInReason(pk, conditional = false) {
+    if (document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return "policy";
+    if (pk.rpId && !`.${location.hostname}`.endsWith(`.${pk.rpId}`)) return "request";
+    if (pk.allowCredentials && (!Array.isArray(pk.allowCredentials) || pk.allowCredentials.length > 128 ||
+        pk.allowCredentials.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024))) return "request";
+    const googleSignIn = conditional && pk.rpId === "google.com" && location.origin === "https://accounts.google.com";
+    return extensionReason(pk.extensions, false, googleSignIn);
+  }
+
   function browserReason(pk, signIn) {
     if (!document.hasFocus() || !navigator.userActivation.isActive || document.hidden) return "activation";
-    if (signIn) {
-      if (document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return "policy";
-      if (pk.rpId && !`.${location.hostname}`.endsWith(`.${pk.rpId}`)) return "request";
-      if (pk.allowCredentials && (!Array.isArray(pk.allowCredentials) || pk.allowCredentials.length > 128 ||
-          pk.allowCredentials.some(c => c.type !== "public-key" || !c.id?.byteLength || c.id.byteLength > 1024))) return "request";
-      return extensionReason(pk.extensions, false);
-    }
+    if (signIn) return signInReason(pk);
     if (document.featurePolicy?.allowsFeature("publickey-credentials-create") === false) return "policy";
     if (pk.authenticatorSelection?.authenticatorAttachment === "cross-platform") return "external";
     const googleRegistration = pk.rp?.id === "google.com" &&
@@ -215,6 +218,34 @@
   }
 
   let nativeGet;
+
+  // Conditional requests start before a gesture. Leave Chrome's picker live until
+  // either it finishes or the user confirms an inline choice in the extension.
+  async function conditionalGet(options) {
+    const id = crypto.randomUUID();
+    const publicKey = serializeGetPublicKey(options.publicKey);
+    const appId = !!options.publicKey.extensions?.appid;
+    const controller = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    const native = nativeGet({ ...options, signal });
+    const selected = new Promise(resolve => {
+      window.addEventListener(`nakopass:result:${id}`, ({ detail }) => {
+        const { publicResponse } = JSON.parse(detail);
+        if (publicResponse) resolve(buildAssertionCredential(publicResponse, appId));
+      }, { signal });
+    });
+    window.addEventListener("pagehide", () => controller.abort(), { signal });
+    signal.addEventListener("abort", () => {
+      window.dispatchEvent(new CustomEvent("nakopass:abort", { detail: id }));
+    }, { once: true });
+    try {
+      window.dispatchEvent(new CustomEvent("nakopass:conditional", { detail: JSON.stringify({ id, publicKey }) }));
+      return await Promise.race([native, selected]);
+    } finally {
+      controller.abort();
+    }
+  }
+
   function offerPasskeys() {
     if (window.top !== window || !isSecureContext || location.protocol !== "https:" || !navigator.credentials) return;
     const credentials = navigator.credentials;
@@ -224,8 +255,9 @@
     async function offer(options, signIn) {
       const native = signIn ? nativeGet : nativeCreate;
       const pk = options?.publicKey;
-      if (!pk || options.signal?.aborted || options.mediation === "conditional" || options.mediation === "silent") {
-        return native(options);
+      if (!pk || options.signal?.aborted || options.mediation === "silent") return native(options);
+      if (options.mediation === "conditional") {
+        return signIn && !signInReason(pk, true) ? conditionalGet(options) : native(options);
       }
       const reason = browserReason(pk, signIn);
       if (reason) {

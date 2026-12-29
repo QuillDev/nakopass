@@ -39,13 +39,15 @@ async function autofill(msg, sender) {
   if (!conn.ok) return null;
   const { portalUrl } = conn;
   const matches = async () => matchingLogins(await listLogins(portalUrl), origin);
-  const logins = await matches();
   if (msg.type === "fill_choices") {
-    return { portalUrl, logins: logins.map(({ id, username, label, has_password, has_totp }) =>
+    const [logins, passkeys] = await Promise.all([
+      matches(), inlineKeys(msg.publicKey, origin, portalUrl).catch(() => []),
+    ]);
+    return { portalUrl, passkeys, logins: logins.map(({ id, username, label, has_password, has_totp }) =>
       ({ id, username, label, has_password, has_totp })) };
   }
   if (msg.portalUrl !== portalUrl || typeof msg.id !== "string" || !LOGIN_ID_RE.test(msg.id)) return null;
-  const login = logins.find((item) => item.id === msg.id);
+  const login = (await matches()).find((item) => item.id === msg.id);
   if (!login) return null;
   if (msg.kind === "username") return { username: login.username };
   const otp = msg.kind === "otp";
@@ -257,7 +259,19 @@ async function matchingKeys(request, locked) {
   return keys.filter(key => allowed.size ? allowed.has(key.credential_digest) : key.is_resident);
 }
 
-async function offerPasskey(source, { publicKey, channel, signIn }) {
+async function inlineKeys(publicKey, origin, portalUrl) {
+  if (typeof publicKey?.challenge !== "string" || !publicKey.challenge || publicKey.challenge.length > 65536 ||
+      !Array.isArray(publicKey.allowCredentials) || publicKey.allowCredentials.length > 64 ||
+      publicKey.allowCredentials.some(id => typeof id !== "string" || !id || id.length > 2048)) return [];
+  const { hostname } = new URL(origin);
+  const rpId = publicKey.rpId || hostname;
+  if (!rpIdMatchesHost(rpId, hostname) || (new URL(portalUrl).hostname === rpId && portalUrl !== origin)) return [];
+  const keys = await matchingKeys({ publicKey, rpId, portalUrl }, false);
+  return keys.filter(k => k.credential_digest).sort((a, b) => b.created_at - a.created_at)
+    .map(k => ({ name: k.name, digest: k.credential_digest, label: k.account || k.label, saved: k.created_at }));
+}
+
+async function offerPasskey(source, { publicKey, channel, signIn, selection }) {
   const sender = source.sender;
   const origin = loginOrigin(sender.url);
   const native = () => source.postMessage({ native: true, reason: "request" });
@@ -295,6 +309,11 @@ async function offerPasskey(source, { publicKey, channel, signIn }) {
       if (!request.locked && !request.keys.length && (await checkPortal(request.portalUrl)).status === "locked") {
         request.locked = true;
         request.keys = await matchingKeys(request, true);
+      }
+      if (selection) {
+        if (request.locked || selection.portalUrl !== request.portalUrl) return fallback();
+        if (!request.keys.some(k => k.name === selection.name && k.credential_digest === selection.digest)) return fallback();
+        request.selected = selection.name;
       }
       if (!request.keys.length && !(request.locked && origin === request.portalUrl)) return fallback();
       if (request.selected && !request.keys.some(k => k.name === request.selected)) return fallback();

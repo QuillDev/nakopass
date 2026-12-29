@@ -2,6 +2,7 @@
 (() => {
   if (window !== window.top || location.protocol !== "https:" || !isSecureContext) return;
   const pageOrigin = location.origin;
+  const inline = globalThis[Symbol.for("nako.pk.inline")];
   const documentKey = crypto.randomUUID();
   let dropdownHost = null;
   let dropdownShadow = null;
@@ -174,7 +175,14 @@
     const button = dropdownShadow?.querySelectorAll(".item")[activeCandidates.indexOf(candidate)];
     const shown = button && dropdownHost.matches(":popover-open") && visible(button);
     closeDropdown();
-    if (anchor && shown) void fill(anchor, candidate.id, candidate.portalUrl, candidate.target).catch(() => {});
+    if (!anchor || !shown) return;
+    if (candidate.request) {
+      if (document.activeElement === anchor && fields(anchor)?.user === anchor) {
+        candidate.request.choose(candidate);
+      }
+      return;
+    }
+    void fill(anchor, candidate.id, candidate.portalUrl, candidate.target).catch(() => {});
   }
 
   const ICON_URL = chrome.runtime.getURL("icons/icon-48.png");
@@ -230,7 +238,9 @@
       svg.append(node);
     };
 
-    if (kind === "lock") {
+    if (kind === "key") {
+      add("path", { d: "M7 17h3v-3h3l1-1a6 6 0 1 0-4-4l-8 8v5h5zM17 7h.2" });
+    } else if (kind === "lock") {
       add("rect", { width: "18", height: "11", x: "3", y: "11", rx: "2", ry: "2" });
       add("path", { d: "M7 11V7a5 5 0 0 1 10 0v4" });
     } else if (kind === "clock") {
@@ -405,7 +415,7 @@
       const glyph = document.createElement("span");
       glyph.className = "glyph";
       const iconKind = activeFieldKind === "otp" || (!item.has_password && item.has_totp) ? "clock" : "lock";
-      glyph.append(makeIcon(iconKind, 16));
+      glyph.append(makeIcon(item.request ? "key" : iconKind, 16));
       btn.append(glyph);
 
       const meta = document.createElement("div");
@@ -414,7 +424,7 @@
       label.className = "label";
       label.textContent = item.label || item.username || "Saved login";
       meta.append(label);
-      const detail = [item.label && item.username, item.has_totp && "OTP"].filter(Boolean).join(" · ");
+      const detail = item.request ? item.detail : [item.label && item.username, item.has_totp && "OTP"].filter(Boolean).join(" · ");
       if (detail) {
         const sub = document.createElement("div");
         sub.className = "sub";
@@ -439,7 +449,7 @@
     brand.append(makeLogoImg(18, 5), wordmark());
     const hint = document.createElement("span");
     hint.className = "hint";
-    hint.textContent = "↑ ↓  select     ↵  fill";
+    hint.textContent = candidates[0].request ? "↑ ↓  select     ↵  use" : "↑ ↓  select     ↵  fill";
     foot.append(brand, hint);
 
     menu.append(list, foot);
@@ -464,18 +474,33 @@
     const target = fields(input);
     if (!target || document.hidden || !document.hasFocus() || !navigator.userActivation.isActive) return;
     const request = sequence;
-    const choices = await chrome.runtime.sendMessage({ type: "fill_choices" });
+    const username = input === target.user && !target.rune;
+    const conditional = username && inline?.request;
+    if (username) activeInput = input;
+    const choices = await chrome.runtime.sendMessage({ type: "fill_choices", publicKey: conditional?.publicKey });
     if (!choices || request !== sequence || document.activeElement !== input) return;
     if (target.rune ? fields(input)?.rune !== target.rune : !visible(input)) return;
-    const candidates = choices.logins.filter((item) => {
+    const byAccount = Map.groupBy(choices.passkeys, key => key.label);
+    const passkeys = choices.passkeys.map(key => {
+      const group = byAccount.get(key.label);
+      const detail = group.length === 1 ? "Passkey" : `Passkey ${group.indexOf(key) + 1} · ${new Date(key.saved).toLocaleString()}`;
+      return { ...key, detail, request: conditional, portalUrl: choices.portalUrl };
+    });
+    const logins = choices.logins.filter((item) => {
       if (target.kind === "otp") return item.has_totp;
       return target.kind === "login" ? item.has_password : item.username;
     }).map((item) => ({ ...item, portalUrl: choices.portalUrl, target }));
+    const candidates = [...passkeys, ...logins];
     if (candidates.length) {
       activeInput = input;
       renderDropdown(candidates, target.kind);
     }
   }
+
+  // A request may arrive or end while a trusted click's suggestions are open.
+  if (inline) inline.changed = () => {
+    if (activeInput && !runeAnchor && kind(activeInput) === "username") void suggest(activeInput).catch(closeDropdown);
+  };
 
   // A page can focus a field on load. Wait for a real click or keyboard navigation.
   function suggestAfterGesture(event) {

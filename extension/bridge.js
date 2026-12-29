@@ -26,23 +26,49 @@
 
   // The site can request a prompt, but only the extension popup can approve one.
   let pending;
+  function readRequest(event) {
+    try {
+      const request = JSON.parse(event.detail);
+      if (typeof request?.id === "string" && request.publicKey) return request;
+    } catch {
+      return null;
+    }
+  }
+  function reply(id, result) {
+    window.dispatchEvent(new CustomEvent(`nakopass:result:${id}`, { detail: JSON.stringify(result) }));
+  }
+
+  // Shared only with autofill.js in the isolated world. Neither the choices nor
+  // the selected digest travel through a page event.
+  const inline = { request: null };
+  globalThis[Symbol.for("nako.pk.inline")] = inline;
+  window.addEventListener("nakopass:conditional", (event) => {
+    if (inline.request || !chrome.runtime?.id) return;
+    const request = readRequest(event);
+    if (!request) return;
+    const { id, publicKey } = request;
+    inline.request = {
+      id, publicKey,
+      choose({ digest, name, portalUrl }) {
+        if (this !== inline.request || pending || !navigator.userActivation.isActive || document.hidden ||
+            !document.hasFocus() || document.featurePolicy?.allowsFeature("publickey-credentials-get") === false) return;
+        forward({ id, publicKey, signIn: true, selection: { digest, name, portalUrl } }, result => {
+          if (result.publicResponse) reply(id, result);
+        });
+      },
+    };
+    inline.changed?.();
+  });
+
   window.addEventListener("nakopass:create", (event) => {
     if (!chrome.runtime?.id || !event.cancelable || !navigator.userActivation.isActive ||
         document.hidden || !document.hasFocus()) return;
-    let request;
-    try {
-      request = JSON.parse(event.detail);
-    } catch {
-      return;
-    }
-    if (typeof request?.id !== "string" || !request.publicKey ||
+    const request = readRequest(event);
+    if (!request ||
         document.featurePolicy?.allowsFeature(request.signIn ? "publickey-credentials-get" : "publickey-credentials-create") === false) return;
     event.preventDefault();
-    function reply(result) {
-      window.dispatchEvent(new CustomEvent(`nakopass:result:${request.id}`, { detail: JSON.stringify(result) }));
-    }
-    if (pending) return reply({});
-    forward({ id: request.id, publicKey: request.publicKey, signIn: request.signIn === true }, reply);
+    if (pending) return reply(request.id, {});
+    forward({ id: request.id, publicKey: request.publicKey, signIn: request.signIn === true }, result => reply(request.id, result));
   });
   function forward(request, reply) {
     handoff = null;
@@ -66,6 +92,10 @@
   }
   window.addEventListener("nakopass:abort", (event) => {
     if (pending?.id === event.detail) cancelPrompt();
+    if (inline.request && inline.request.id === event.detail) {
+      inline.request = null;
+      inline.changed?.();
+    }
   });
   window.addEventListener("pagehide", cancelPrompt);
 

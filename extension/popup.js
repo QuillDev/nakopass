@@ -1,5 +1,5 @@
 import { unlock } from "./portal.js";
-import init from "./rune/app.js";
+import { createWindow } from "./blood/native.js";
 import { normalizePortalOrigin } from "./webauthn.js";
 
 // Bind every action to the tab that opened this popup, even after an async permission prompt.
@@ -58,8 +58,7 @@ function form() {
   return JSON.stringify({ kind: "vault", vault: { origin: prompt.url, prompt: { ...prompt, accounts } } });
 }
 
-async function submit(value) {
-  const { password, selected } = JSON.parse(value);
+async function submit(password, selected) {
   if (!prompt) return unlock(connectedPortal, password);
   if (prompt.password) await unlock(prompt.url, password);
   await new Promise(resolve => {
@@ -112,7 +111,15 @@ async function snapshot() {
   };
 }
 
-async function command(action, value) {
+async function command(action, value, selected) {
+  if (action === "copy") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return JSON.stringify({ kind: "copied" });
+    } catch {
+      throw new Error("Could not copy. Try again.");
+    }
+  }
   if (action === "reveal_login") {
     const res = await send({ type: "reveal_login", id: value });
     return JSON.stringify({ kind: "secret", secret: res.data });
@@ -127,7 +134,7 @@ async function command(action, value) {
       if (prompt) return form();
       break;
     case "submit": {
-      const next = await submit(value);
+      const next = await submit(value, selected || null);
       if (next) return next;
       break;
     }
@@ -162,10 +169,54 @@ async function command(action, value) {
   return JSON.stringify({ kind: "vault", vault: await snapshot() });
 }
 
-globalThis.nakopassCommand = (action, value) => command(action, value).catch((error) => Promise.reject(error.message));
-try {
-  await init();
-  document.querySelector("#status").remove();
-} catch {
-  document.querySelector("#status").textContent = "Could not start nakopass. Reload the extension.";
+const status = document.querySelector("#status");
+function failed() {
+  document.querySelector("canvas").hidden = true;
+  status.hidden = false;
+  status.textContent = "Could not start nakopass. Reload the extension.";
 }
+
+async function start() {
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const fonts = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold"];
+  const icon = fetch("icons/icon-128.png").then(r => r.bytes());
+  const host = await createWindow({
+    ready: Promise.all(fonts.map(name => document.fonts.load(`14px ${name}`))),
+    onError: failed,
+    imports: {
+      popup_send(ap, an, vp, vn, sp, sn) {
+        void run(read(ap, an), read(vp, vn), read(sp, sn)).catch(failed);
+      },
+    },
+  });
+  const { wasm } = host;
+  const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, len);
+  const read = (ptr, len) => decoder.decode(bytes(ptr, len));
+  function pass(data, use) {
+    const size = data.length || 1;
+    const ptr = wasm.blood_alloc(size, 16);
+    bytes(ptr, data.length).set(data);
+    try { return use(ptr, data.length); }
+    finally {
+      bytes(ptr, data.length).fill(0);
+      wasm.blood_free(ptr, size);
+    }
+  }
+  const logo = await icon;
+  const id = pass(encoder.encode(chrome.runtime.getManifest().version), (vp, vn) =>
+    pass(logo, (p, n) => wasm.popup_open(vp, vn, p, n)));
+  async function run(action, value, selected) {
+    const reply = await command(action, value, selected).catch(error =>
+      JSON.stringify({ kind: "error", error: error.message || "Could not reach the extension" }));
+    if (!reply) return;
+    pass(encoder.encode(reply), (p, n) => wasm.popup_reply(id, p, n));
+    host.wake();
+  }
+  await run("refresh");
+  status.hidden = true;
+  dark.addEventListener("change", host.wake);
+  host.run(() => wasm.popup_turn(id, innerWidth, innerHeight, Number(dark.matches)));
+}
+
+start().catch(failed);

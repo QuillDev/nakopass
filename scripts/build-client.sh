@@ -1,4 +1,4 @@
-# Sourced from clients/ by both package scripts. The caller reads $profile.
+# Sourced from clients/ by package-android.sh. The caller reads $profile.
 profile=release
 compiler=cargo
 cargo_flags=(--locked --target "$1")

@@ -1,12 +1,12 @@
 # nakopass
 
-An independent password manager project. The shared Rune client (`clients/`) drives both the Chrome extension popup (compiled to WebAssembly) and the Android app. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. Chrome can fill matching HTTPS logins. No password generation, editing, or OS passkey provider is enabled yet.
+An independent password manager project. The Chrome popup uses Blood (`blood/popup/`) compiled to WebAssembly. Android uses Rune (`clients/`). Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. Chrome can fill matching HTTPS logins. No password generation, editing, or OS passkey provider is enabled yet.
 
 Search the whole vault by label, account, folder or domain. Tap a login to open it. The gear opens **Settings** to lock or refresh the vault, change the portal, or copy the full installed version from the bottom row.
 
 ## Chrome
 
-Run `bun run package:chrome` first to build `extension/rune/` (the WebAssembly UI bundle and fonts), then use the `extension` directory with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
+Extract the Chrome ZIP, or build `extension/blood/` with `bun run package:chrome` as described below. Select the folder containing `manifest.json` with **Load unpacked** in `chrome://extensions`. For an existing installation, replace the contents of its directory, reload the extension and refresh open sites. The manifest retains the existing public key and extension ID. Do not install a second copy.
 
 Matches for the current site appear first, with **Sign in** for passkeys and **Fill** for logins. If a passkey request opens in Chrome instead, check the extension on the same tab before reloading for a handoff reason.
 
@@ -38,11 +38,19 @@ The Android app disables backup and screen capture (`FLAG_SECURE`), checks `andr
 
 ## Development
 
-For local iteration run `bun run dev:all`, `bun run dev:chrome`, or `bun run dev:android` (optionally `x86_64`). These replace the local preview files with debug builds. Install [nako-cargo](https://github.com/QuillDev/nako/blob/develop/clients/README.md#run-locally) and its nightly targets to use Kache and compile host build tools with Cranelift on Linux x86-64. LLVM still compiles the WebAssembly and Android code. Plain Cargo works without the helper. Use the `package:*` commands below for optimized builds; development builds refuse release signing keys.
+Run `bun install --frozen-lockfile` and `bun run check` from the project root. Use a fresh Chrome profile and synthetic vault records for local testing, never a live account.
 
-Use Bun, Rust (`wasm32-unknown-unknown` and Android targets), `wasm-bindgen`, `zip` and `unzip`. Run `bun install --frozen-lockfile`, `bun run check`, and `bun run package:all` (or `bun run package:chrome` / `bun run package:android` individually). The Chrome archive in `dist/` contains only the unpacked Chrome client. No local checkout of Portal is needed.
+For Chrome, install Blood 0.0.24, Clang 16+, `wasm-ld`, `zip` and `unzip`. The script uses `~/.blood/toolchains/v0.0.24/blood` unless you set `BLOOD` to another path. From the project root:
 
-To verify compatibility from the Portal server checkout, set `NAKOPASS_EXTENSION_DIR` to the absolute path of this checkout’s `extension` directory and run `bun test gateway/tests/passkey-extension.test.ts` in an isolated test environment. It uses a temporary Portal, vault and Chrome profiles. Do not use a live account for tests.
+```sh
+git submodule update --init --recursive
+(cd blood && blood pkg fetch && blood check popup)
+bun run package:chrome
+```
+
+This writes the unpacked client to `extension/` and a Chrome-only ZIP to `dist/`. No Rust toolchain or Portal checkout is needed for Chrome. Use `bun run dev:chrome` for a faster development build.
+
+For Android, install Rust with the Android target and the tools listed above. Use `bun run dev:android` (optionally `x86_64`) for a preview without release signing credentials. `bun run dev:all` and `bun run package:all` build both clients.
 
 ## Password vault library
 

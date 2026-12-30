@@ -2,6 +2,7 @@ Package {
     name: "popup"
     ffi: Ffi { symbols: ["popup_*"], common: Link { ld_flags: ["--allow-undefined"] } }
     deps: [
+        Dep { name: "abi" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
         Dep { name: "nako.ui", allow_ffi: true }

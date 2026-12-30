@@ -42,7 +42,7 @@ The Android app disables backup and screen capture (`FLAG_SECURE`), checks `andr
 
 Run `bun install --frozen-lockfile` and `bun run check` from the project root. Use a fresh Chrome profile and synthetic vault records for local testing, never a live account.
 
-For Chrome, install Blood 0.0.24, Clang 16+, `wasm-ld`, `zip` and `unzip`. The script uses `~/.blood/toolchains/v0.0.24/blood` unless you set `BLOOD` to another path. From the project root:
+For Chrome, install Blood 0.0.27, Clang 16+, `wasm-ld`, `zip` and `unzip`. The script uses `~/.blood/toolchains/v0.0.27/blood` unless you set `BLOOD` to another path. From the project root:
 
 ```sh
 git submodule update --init --recursive

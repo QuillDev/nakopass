@@ -187,37 +187,43 @@ async function start() {
     onError: failed,
     imports: {
       popup_send(ap, an, vp, vn, sp, sn) {
-        void run(read(ap, an), read(vp, vn), read(sp, sn)).catch(failed);
+        void run(read(ap, an), read(vp, vn), read(sp, sn)).catch(host.fail);
       },
     },
   });
-  const { wasm } = host;
+  const { wasm, signal } = host;
   const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, len);
   const read = (ptr, len) => decoder.decode(bytes(ptr, len));
   function pass(data, use) {
     const size = data.length || 1;
     const ptr = wasm.blood_alloc(size, 16);
     bytes(ptr, data.length).set(data);
-    try { return use(ptr, data.length); }
-    finally {
-      bytes(ptr, data.length).fill(0);
-      wasm.blood_free(ptr, size);
-    }
+    let result;
+    try { result = use(ptr, data.length); }
+    finally { bytes(ptr, data.length).fill(0); }
+    // A trap retires the instance. Wipe the input, but only free on success.
+    if (!signal.aborted) wasm.blood_free(ptr, size);
+    return result;
   }
-  const logo = await icon;
-  const id = pass(encoder.encode(chrome.runtime.getManifest().version), (vp, vn) =>
-    pass(logo, (p, n) => wasm.popup_open(vp, vn, p, n)));
+  let id;
   async function run(action, value, selected) {
     const reply = await command(action, value, selected).catch(error =>
       JSON.stringify({ kind: "error", error: error.message || "Could not reach the extension" }));
-    if (!reply) return;
+    if (!reply || signal.aborted) return;
     pass(encoder.encode(reply), (p, n) => wasm.popup_reply(id, p, n));
     host.wake();
   }
-  await run("refresh");
-  status.hidden = true;
-  dark.addEventListener("change", host.wake);
-  host.run(() => wasm.popup_turn(id, innerWidth, innerHeight, Number(dark.matches)));
+  try {
+    const logo = await icon;
+    if (signal.aborted) return;
+    id = pass(encoder.encode(chrome.runtime.getManifest().version), (vp, vn) =>
+      pass(logo, (p, n) => wasm.popup_open(vp, vn, p, n)));
+    await run("refresh");
+    if (signal.aborted) return;
+    status.hidden = true;
+    dark.addEventListener("change", host.wake, { signal });
+    host.run(() => wasm.popup_turn(id, innerWidth, innerHeight, Number(dark.matches)));
+  } catch (error) { host.fail(error); }
 }
 
 start().catch(failed);

@@ -39,6 +39,10 @@ function finish(message) {
   cancel.disabled = false;
 }
 
+function scannerFailed() {
+  finish("Couldn’t start the scanner. Reopen it from nakopass settings.");
+}
+
 function vaultChanged(changes, area) {
   if ((area === "local" && changes.portalUrl) || (area === "session" && changes.vaultSession)) {
     finish("Vault changed. Unlock nakopass and start a new import.");
@@ -70,7 +74,9 @@ async function save(count) {
     finish("Unlock nakopass and start a new import.");
     return;
   }
-  const json = scanner.payload();
+  let json;
+  try { json = scanner.payload(); }
+  catch { return scannerFailed(); }
   if (!json) return finish("No accounts to import.");
   const result = await importBitwarden(portalUrl, json, session.token).catch(() => ({ ok: false }));
   if (!session) return;
@@ -129,7 +135,12 @@ function readFrame(run) {
       const { canvas } = run.frame;
       if (canvas.width !== side || canvas.height !== side) canvas.width = canvas.height = side;
       run.frame.drawImage(video, (width - crop) / 2, (height - crop) / 2, crop, crop, 0, 0, side, side);
-      accept(scanner.read(run.frame.getImageData(0, 0, side, side)));
+      const frame = run.frame.getImageData(0, 0, side, side);
+      // A failed Wasm call retires this scanner, unlike a camera interruption.
+      let part;
+      try { part = scanner.read(frame); }
+      catch { return scannerFailed(); }
+      accept(part);
     }
     if (scan === run) run.timer = setTimeout(() => readFrame(run), 160);
   } catch {
@@ -182,4 +193,4 @@ async function init() {
 }
 
 chrome.storage.onChanged.addListener(vaultChanged);
-init().catch(() => finish("Couldn’t start the scanner. Reopen it from nakopass settings."));
+init().catch(scannerFailed);

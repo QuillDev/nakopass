@@ -14,19 +14,19 @@ export async function openScanner() {
   const id = wasm.scan_open();
   return {
     read({ data, width, height }) {
-      const ptr = wasm.blood_alloc(data.length, 16) >>> 0;
-      if (!ptr) throw new Error("Camera frame too large");
       try {
+        const ptr = wasm.blood_alloc(data.length, 16) >>> 0;
+        if (!ptr) throw new Error("Camera frame too large");
         new Uint8Array(wasm.memory.buffer, ptr, data.length).set(data);
         const status = wasm.scan_frame(id, ptr, data.length, width, height);
+        new Uint8Array(wasm.memory.buffer, ptr, data.length).fill(0);
+        wasm.blood_free(ptr, data.length);
         if (status === 0) return null;
         if (status === 1) return { invalid: true };
         return JSON.parse(reply);
       } finally {
         reply = undefined;
         data.fill(0);
-        new Uint8Array(wasm.memory.buffer, ptr, data.length).fill(0);
-        wasm.blood_free(ptr, data.length);
       }
     },
     payload() {

@@ -98,7 +98,7 @@ priv fn Image.finders(im: Image) -> Vec<Finder> {
     hits
 }
 
-fn Image.locate(im: Image) -> Option<Vec<u8>> {
+fn Image.locate(im: Image, mut pitch_hint: f64) -> Option<Vec<u8>> {
     let hits = im.finders()
     let n = std.num.min(hits.len(), 8)
     let tried: u64 = 0
@@ -118,6 +118,7 @@ fn Image.locate(im: Image) -> Option<Vec<u8>> {
                     let smallest = std.num.min(a.pitch, std.num.min(b.pitch, c.pitch))
                     if std.num.max(a.pitch, std.num.max(b.pitch, c.pitch)) > smallest * 2.0 { continue }
                     if tried >= 6 { return .None }
+                    if pitch_hint == 0.0 && smallest >= 2.0 { pitch_hint = smallest }
                     tried += 1
                     let normal = dx.cross(dy) > 0.0
                     if move im.extract(a, if normal { b } else { c }, if normal { c } else { b }) is .Some(bytes) {

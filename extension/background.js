@@ -62,6 +62,87 @@ async function autofill(msg, sender) {
   return { username: login.username, password: result.data.password };
 }
 
+// A submitted password waits here, in memory, for the owner's answer. No page ever gets it back.
+const OFFER_TTL_MS = 2 * 60 * 1000;
+const OFFER_ALARM_PREFIX = "nako-offer-";
+const newestOffer = new Map();
+
+async function readOffer(tabId) {
+  const key = `offer:${tabId}`;
+  const offer = (await chrome.storage.session.get(key))[key];
+  return offer?.expires > Date.now() ? offer : null;
+}
+
+async function dropOffer(tabId) {
+  newestOffer.delete(tabId);
+  await chrome.storage.session.remove(`offer:${tabId}`);
+  await chrome.alarms.clear(`${OFFER_ALARM_PREFIX}${tabId}`);
+}
+
+async function dropOffers() {
+  newestOffer.clear();
+  const keys = Object.keys(await chrome.storage.session.get()).filter((key) => key.startsWith("offer:"));
+  await chrome.storage.session.remove(keys);
+}
+
+async function showOffer(tabId) {
+  const offer = await readOffer(tabId);
+  if (!offer) return;
+  const { id, origin, username, loginId, isNew, expires } = offer;
+  await chrome.tabs.sendMessage(tabId, {
+    type: "offer_login", id, host: new URL(origin).host, username, update: Boolean(loginId), isNew, expires,
+  }, { frameId: 0 }).catch(() => undefined);
+}
+
+async function considerLogin(msg, sender) {
+  const origin = loginOrigin(sender.url);
+  const tabId = sender.tab?.id;
+  if (!origin || sender.origin !== origin || sender.frameId !== 0 || typeof tabId !== "number") return;
+  const { id, password, isNew } = msg;
+  let username = typeof msg.username === "string" ? msg.username.trim() : "";
+  if (typeof id !== "string" || typeof password !== "string" || !password) return;
+  await dropOffer(tabId);
+  newestOffer.set(tabId, id);
+  const conn = await requireConnectedPortal();
+  // Never offer to save what is typed into Portal itself.
+  if (!conn.ok || conn.portalUrl === origin) return;
+  const { portalUrl } = conn;
+  const saved = matchingLogins(await listLogins(portalUrl), origin);
+  const same = username ? saved.filter((login) => login.username?.toLowerCase() === username.toLowerCase()) : saved;
+  for (const login of same.filter((item) => item.has_password)) {
+    const secret = await revealLogin(portalUrl, login.id);
+    // Without knowing what is saved, an offer could be wrong.
+    if (!secret.ok || secret.data?.password === password) return;
+  }
+  const login = same.length === 1 ? same[0] : null;
+  if (login) username = login.username || "";
+  if (newestOffer.get(tabId) !== id) return;
+  const expires = Date.now() + OFFER_TTL_MS;
+  await chrome.storage.session.set({
+    [`offer:${tabId}`]: { id, origin, portalUrl, username, password, loginId: login?.id ?? null, isNew: isNew === true, expires },
+  });
+  await chrome.alarms.create(`${OFFER_ALARM_PREFIX}${tabId}`, { when: expires });
+  await showOffer(tabId);
+}
+
+async function answerOffer(msg, sender) {
+  const tabId = sender.tab?.id;
+  if (typeof tabId !== "number" || sender.frameId !== 0) return { ok: false };
+  const offer = await readOffer(tabId);
+  if (!offer || offer.id !== msg.id) return { ok: false, error: "This offer has expired." };
+  if (msg.save === true) {
+    const conn = await requireConnectedPortal();
+    if (!conn.ok || conn.portalUrl !== offer.portalUrl) return { ok: false, error: "Unlock nakopass and sign in again." };
+    const { origin, username, password, loginId } = offer;
+    const login = loginId ? { password }
+      : { label: new URL(origin).host, password, uris: [origin], ...(username && { username }) };
+    const saved = await saveLogin(offer.portalUrl, loginId, login);
+    if (!saved.ok) return { ok: false, error: saved.error };
+  }
+  await dropOffer(tabId);
+  return { ok: true };
+}
+
 const ARM_TTL_MS = 3 * 60 * 1000;
 const DISARM_ALARM_PREFIX = "nako-disarm-";
 const EXPIRED = "No passkey request reached nakopass in 3 minutes. Try again on the passkey page.";
@@ -549,6 +630,7 @@ async function removePasskey(name, tabId) {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name.startsWith(OFFER_ALARM_PREFIX)) return void dropOffer(Number(alarm.name.slice(OFFER_ALARM_PREFIX.length)));
   if (!alarm.name.startsWith(DISARM_ALARM_PREFIX)) return;
   const tabId = Number(alarm.name.slice(DISARM_ALARM_PREFIX.length));
   if (Number.isInteger(tabId)) void disarmTab(tabId, { notice: EXPIRED });
@@ -556,6 +638,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void chrome.storage.session.remove(`notice:${tabId}`);
+  void dropOffer(tabId);
   void disarmTab(tabId, { clearBadge: false });
 });
 
@@ -570,7 +653,9 @@ async function checkArmedPage(tabId) {
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "complete") void checkArmedPage(tabId);
+  if (changeInfo.status !== "complete") return;
+  void checkArmedPage(tabId);
+  void showOffer(tabId);
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -598,11 +683,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === "submitted_login") {
+    void considerLogin(msg, sender).catch(() => undefined);
+    return false;
+  }
+
+  if (msg.type === "answer_offer") {
+    answerOffer(msg, sender).then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+
   // Never expose general vault commands or search results to page content scripts.
   if (sender.url !== chrome.runtime.getURL("popup.html") && sender.url !== chrome.runtime.getURL("import.html")) return false;
 
   if (msg.type === "lock") {
-    readLocal().then(({ portalUrl }) => lock(portalUrl)).then(() => sendResponse({ ok: true }));
+    readLocal().then(({ portalUrl }) => Promise.all([lock(portalUrl), dropOffers()])).then(() => sendResponse({ ok: true }));
     return true;
   }
 

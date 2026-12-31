@@ -20,7 +20,9 @@ In the Chrome extension, choose **Settings → Import Google Authenticator**. On
 
 The Chrome extension does not automatically clear copied passwords, one-time codes or notes. Clear your clipboard and any clipboard history after pasting.
 
-Chrome needs permission to run the inline picker on HTTPS pages. Reload existing tabs after updating. Click a sign-in or one-time code field and choose a login, or open the extension (Ctrl+Shift+L) and select **Fill**. Only an explicit HTTPS URL with the same host and port matches. Add each sign-in origin to the saved login separately. Autofill skips frames and ambiguous forms, never submits, and does not capture entered passwords or copy codes to the clipboard.
+Chrome needs permission to run the inline picker on HTTPS pages. Reload existing tabs after updating. Click a sign-in or one-time code field and choose a login, or open the extension (Ctrl+Shift+L) and select **Fill**. Only an explicit HTTPS URL with the same host and port matches. Add each sign-in origin to the saved login separately. Autofill skips frames and ambiguous forms, never submits and never copies codes to the clipboard.
+
+After you sign in, sign up or change a password, Chrome offers to save the login, or to update the saved one. When you submit a form, the extension reads its username and password and compares them with your vault. Nothing is saved until you choose **Save** or **Update**. An unanswered password stays in extension memory for up to two minutes, or until you dismiss it, lock the vault or close the tab. There is no offer while the vault is locked, inside frames or on Portal itself.
 
 Chrome sends the master password only to the configured Portal, never to the requesting website. It uses a vault-only session instead of a Portal browser cookie. With an updated Portal, Chrome vault access lasts up to 24 hours. Locking the vault, changing the master password or restarting Chrome or Portal ends access sooner. Signing out of Portal is separate. The agent retains its own vault access. Chrome remembers site and credential digests locally to suggest matches while locked.
 

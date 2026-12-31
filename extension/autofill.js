@@ -458,6 +458,154 @@
     positionDropdown();
   }
 
+  // Offers to save a login after it is submitted. The password goes only to the extension, which asks its Portal
+  // what is already saved and sends back an offer without it.
+  const typedPasswords = new WeakSet();
+  let typedUser = "";
+  let submitted = null;
+  let offerHost = null;
+  let offerId = null;
+  let offerTimer = null;
+
+  function submittedLogin(anchor) {
+    const form = anchor.form ?? anchor.closest("form");
+    const inputs = Array.from(form ? form.elements : document.querySelectorAll("input"))
+      .filter((el) => el instanceof HTMLInputElement && (form || !el.form));
+    // A shown password is a text field, so remember which ones hold one.
+    const passwords = inputs.filter((el) => (el.type === "password" || typedPasswords.has(el)) && el.value && visible(el) &&
+      kind(el) !== "otp" && !/\b(cc-csc|cvc|cvv|csc)\b/i.test(`${el.autocomplete} ${el.id} ${el.name}`));
+    const users = inputs.filter((el) => !passwords.includes(el) && el.value && kind(el) === "username");
+    if (!passwords.length) {
+      if (users.length === 1) typedUser = users[0].value;
+      return null;
+    }
+    const marked = passwords.filter((el) => kind(el) === "new");
+    const [password, ...repeats] = marked.length ? marked : passwords.length === 3 ? passwords.slice(1) : passwords;
+    if (repeats.some((el) => el.value !== password.value)) return null;
+    const before = inputs.slice(0, inputs.indexOf(password))
+      .filter((el) => /^(text|email|tel)$/.test(el.type) && !passwords.includes(el) && el.value && visible(el));
+    return {
+      input: password, password: password.value, username: users[0]?.value || before.at(-1)?.value || typedUser,
+      isNew: marked.length > 0 || passwords.length > 1,
+    };
+  }
+
+  function noticeSubmit(anchor) {
+    if (!navigator.userActivation.isActive || !chrome.runtime?.id) return;
+    const login = submittedLogin(anchor);
+    // A click and the submit it causes are one sign-in.
+    if (!login || (submitted?.password === login.password && submitted.username === login.username &&
+        submitted.input === login.input && Date.now() - submitted.at < 1000)) return;
+    closeOffer();
+    const { password, username, isNew } = login;
+    submitted = { ...login, id: crypto.randomUUID(), at: Date.now() };
+    void chrome.runtime.sendMessage({ type: "submitted_login", id: submitted.id, username, password, isNew }).catch(() => {});
+  }
+
+  function closeOffer() {
+    clearTimeout(offerTimer);
+    offerHost?.remove();
+    offerHost = null;
+    offerId = null;
+  }
+
+  function answerOffer(id, save) {
+    return chrome.runtime.sendMessage({ type: "answer_offer", id, save });
+  }
+
+  // A form that is still there usually means the site refused the login.
+  function considerOffer(offer) {
+    if (offerId === offer.id && offerHost) return;
+    if (offer.expires <= Date.now()) return closeOffer();
+    if (submitted) {
+      if (submitted.id !== offer.id) return;
+      const { input, password } = submitted;
+      const gone = !input.isConnected || !input.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!gone && !(offer.isNew && input.value !== password)) {
+        clearTimeout(offerTimer);
+        offerTimer = setTimeout(considerOffer, 400, offer);
+        return;
+      }
+    } else if (!offer.isNew && Array.from(document.querySelectorAll("input")).some((el) => kind(el) === "login" && visible(el))) {
+      void answerOffer(offer.id, false).catch(() => {});
+      return;
+    }
+    renderOffer(offer);
+  }
+
+  function renderOffer(offer) {
+    closeOffer();
+    offerId = offer.id;
+    offerHost = document.createElement("div");
+    offerHost.setAttribute("data-nakopass-offer", "");
+    offerHost.popover = "manual";
+    offerHost.style.cssText = "all:initial;position:fixed!important;inset:16px 16px auto auto!important;width:min(320px,calc(100vw - 32px))!important;color-scheme:light dark;";
+    const shadow = offerHost.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      ${THEME_CSS}
+      .card {
+        font: 13px/1.3 var(--np-font); box-sizing: border-box; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+        background: var(--np-popover); color: var(--np-fg); border: 1px solid var(--np-border-strong);
+        border-radius: 20px; box-shadow: var(--np-shadow);
+      }
+      .brand { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+      .title { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+      .who { margin-top: 3px; color: var(--np-muted); overflow-wrap: anywhere; }
+      .error { color: light-dark(#dc2626, #f87171); }
+      .error:empty { display: none; }
+      .actions { display: flex; justify-content: flex-end; gap: 8px; }
+      button {
+        height: 32px; padding: 0 14px; border: 0; border-radius: 16px; font: 500 13px var(--np-font);
+        background: transparent; color: var(--np-fg); cursor: pointer;
+      }
+      button:hover { background: var(--np-hover); }
+      .save { background: var(--np-pink); color: #fff; }
+      .save:hover { background: #c8236b; }
+      button:disabled { opacity: 0.6; cursor: default; }
+    `;
+    const add = (parent, tag, name, text = "") => {
+      const el = document.createElement(tag);
+      el.className = name;
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const card = document.createElement("div");
+    card.className = "card";
+    card.setAttribute("role", "dialog");
+    const title = offer.update ? "Update this password?" : "Save this login?";
+    card.setAttribute("aria-label", title);
+    add(card, "div", "brand").append(makeLogoImg(18, 5), wordmark());
+    const words = add(card, "div", "words");
+    add(words, "div", "title", title);
+    add(words, "div", "who", [offer.username, offer.host].filter(Boolean).join(" · "));
+    const error = add(card, "div", "error");
+    error.setAttribute("role", "alert");
+    const actions = add(card, "div", "actions");
+    const later = add(actions, "button", "later", "Not now");
+    const save = add(actions, "button", "save", offer.update ? "Update" : "Save");
+    later.addEventListener("click", (event) => {
+      if (!event.isTrusted) return;
+      closeOffer();
+      void answerOffer(offer.id, false).catch(() => {});
+    });
+    save.addEventListener("click", async (event) => {
+      if (!event.isTrusted) return;
+      save.disabled = later.disabled = true;
+      error.textContent = "";
+      const result = await answerOffer(offer.id, true).catch(() => null);
+      if (offerId !== offer.id) return;
+      if (result?.ok) return closeOffer();
+      error.textContent = result?.error || "Could not save this login.";
+      save.disabled = later.disabled = false;
+    });
+    shadow.append(style, card);
+    document.documentElement.append(offerHost);
+    offerHost.showPopover();
+    offerTimer = setTimeout(closeOffer, offer.expires - Date.now());
+  }
+
   function updateHighlight(nextIdx, keyboard = false) {
     if (!dropdownShadow || !activeCandidates.length) return;
     keyboardSelection = keyboard;
@@ -544,7 +692,28 @@
     if (document.activeElement !== runeAnchor?.input) runeAnchor = null;
     closeDropdown();
   }, true);
-  document.addEventListener("input", closeDropdown, true);
+  document.addEventListener("input", (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.type === "password") typedPasswords.add(event.target);
+    closeDropdown();
+  }, true);
+
+  document.addEventListener("submit", (event) => {
+    const field = event.isTrusted && Array.from(event.target.elements).find((el) => el instanceof HTMLInputElement);
+    if (field) noticeSubmit(field);
+  }, true);
+  // Many sites sign in without ever submitting a form.
+  document.addEventListener("click", (event) => {
+    const button = event.isTrusted && event.target instanceof Element &&
+      event.target.closest("button, input[type=submit], input[type=button], [role=button]");
+    if (!button) return;
+    const words = `${button.textContent} ${button.value || ""} ${button.ariaLabel || ""}`;
+    if ((button.form && button.type === "submit") ||
+        /\b(sign[- ]?(in|up)|log[- ]?(in|on)|register|join|create|continue|next|submit|(change|update|save|reset)( your)? password)\b/i.test(words)) noticeSubmit(button);
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.isTrusted && event.key === "Enter" && event.target instanceof HTMLInputElement &&
+        (kind(event.target) || typedPasswords.has(event.target))) noticeSubmit(event.target);
+  }, true);
   window.addEventListener("blur", closeDropdown);
 
   function resetPosition() {
@@ -561,6 +730,10 @@
   }, true);
 
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+    if (msg.type === "offer_login" && !sender.tab) {
+      considerOffer(msg);
+      return false;
+    }
     if (sender.url !== chrome.runtime.getURL("popup.html")) return false;
     if (msg.type === "fill_document") {
       respond({ documentKey, origin: pageOrigin });

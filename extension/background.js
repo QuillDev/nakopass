@@ -143,6 +143,25 @@ async function answerOffer(msg, sender) {
   return { ok: true };
 }
 
+// The manifest's icon is the locked one, so a browser restart starts out right.
+const LOCK_ALARM = "nako-lock-icon";
+
+async function showLock() {
+  const { portalUrl } = await readLocal();
+  const open = (await checkPortal(portalUrl)).status === "connected";
+  const name = open ? "icon" : "locked";
+  await chrome.action.setIcon({ path: Object.fromEntries([16, 32, 48, 128].map((size) => [size, `icons/${name}-${size}.png`])) });
+  await chrome.action.setTitle({ title: open ? "nakopass" : "nakopass (locked)" });
+  if (!open) return void await chrome.alarms.clear(LOCK_ALARM);
+  const { vaultSession } = await chrome.storage.session.get("vaultSession");
+  if (vaultSession) await chrome.alarms.create(LOCK_ALARM, { when: vaultSession.expires });
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if ((area === "session" && changes.vaultSession) || (area === "local" && changes.portalUrl)) void showLock();
+});
+void showLock();
+
 const ARM_TTL_MS = 3 * 60 * 1000;
 const DISARM_ALARM_PREFIX = "nako-disarm-";
 const EXPIRED = "No passkey request reached nakopass in 3 minutes. Try again on the passkey page.";
@@ -630,6 +649,7 @@ async function removePasskey(name, tabId) {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === LOCK_ALARM) return void showLock();
   if (alarm.name.startsWith(OFFER_ALARM_PREFIX)) return void dropOffer(Number(alarm.name.slice(OFFER_ALARM_PREFIX.length)));
   if (!alarm.name.startsWith(DISARM_ALARM_PREFIX)) return;
   const tabId = Number(alarm.name.slice(DISARM_ALARM_PREFIX.length));

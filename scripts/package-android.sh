@@ -22,6 +22,8 @@ for candidate in \
     break
   fi
 done
+[[ -n $stdlib ]] || { echo 'kotlin-stdlib.jar not found' >&2; exit 1; }
+bash scripts/test-android.sh
 
 case ${1:-arm64-v8a} in
     arm64-v8a) abi=arm64-v8a; target=aarch64-linux-android;;
@@ -153,11 +155,7 @@ else
   javac --release 11 -d "$work/r-classes" "$work/gen/bot/nako/pass/R.java"
   jar cf "$work/r.jar" -C "$work/r-classes" .
   kotlinc -cp "$jar:$work/r.jar" -jvm-target 11 -d "$work/classes.jar" "${kt_sources[@]}"
-  d8_inputs=("$work/classes.jar" "$work/r.jar")
-  if [[ -n $stdlib ]]; then
-    d8_inputs+=("$stdlib")
-  fi
-  "$tools/d8" --release --lib "$jar" --min-api "$api" --output "$work/dex" "${d8_inputs[@]}"
+  "$tools/d8" --release --lib "$jar" --min-api "$api" --output "$work/dex" "$work/classes.jar" "$work/r.jar" "$stdlib"
   cp "$work"/dex/classes*.dex "$work/apk/"
 
   if [[ -n $dex_cache_entry ]]; then

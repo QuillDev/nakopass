@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit && oxlint --deny-warnings vault extension/*.js && bun test vault",
+    "check": "tsc --noEmit && oxlint --deny-warnings vault extension/*.js && bun test vault extension",
+    "test:android": "bash scripts/test-android.sh",
     "dev:all": "NAKOPASS_DEV=1 bash scripts/package-all.sh",
     "dev:chrome": "NAKOPASS_DEV=1 bash scripts/package-chrome.sh",
     "dev:android": "NAKOPASS_DEV=1 bash scripts/package-android.sh",

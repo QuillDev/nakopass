@@ -164,6 +164,9 @@ struct State {
     version: String,
     page: Page,
     revealed: Option<RevealedLogin>,
+    /// When the shown one-time code runs out, on the app's clock.
+    #[cfg(target_os = "android")]
+    code_ends: Option<f64>,
     show_password: bool,
     copied: String,
     query: TextEdit,
@@ -188,6 +191,8 @@ impl State {
             version: platform::version(),
             page: Page::List,
             revealed: None,
+            #[cfg(target_os = "android")]
+            code_ends: None,
             show_password: false,
             copied: String::new(),
             query: TextEdit::default(),
@@ -260,6 +265,10 @@ impl State {
     }
     fn clear_secret(&mut self) {
         self.revealed = None;
+        #[cfg(target_os = "android")]
+        {
+            self.code_ends = None;
+        }
         self.show_password = false;
         self.clear_copy();
     }
@@ -658,7 +667,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 pub fn start() {
     let spec = AppSpec::without_init("nakopass", (390., 490.), view);
     #[cfg(target_os = "android")]
-    let spec = AppSpec { poll: Some(platform::expire), ..spec };
+    let spec = AppSpec { poll: Some(platform::poll), ..spec };
     let app = input_app(spec);
     let handle = app.handle();
     app.init(move || State::new(handle)).run();

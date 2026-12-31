@@ -128,7 +128,15 @@ pub(super) fn request(handle: AppHandle<State>, action: Action) {
                 s.busy = false;
                 return;
             }
+            let fresh = matches!(result, Ok(Reply::Secret { .. } | Reply::Totp { .. }));
             s.finish(result.map_err(String::from));
+            if fresh {
+                let code = s.revealed.as_ref().and_then(|r| r.totp.as_ref());
+                s.code_ends = code.map(|t| tx.clock() + t.remaining_ms.max(0) as f64 / 1000.);
+                if s.code_ends.is_some() {
+                    tx.wake_at(tx.clock() + 1.);
+                }
+            }
             expire(s, 0., tx);
             if s.vault.connected {
                 tx.wake_at(tx.clock() + s.vault.expires.saturating_sub(now()) as f64);
@@ -155,7 +163,41 @@ fn now() -> u64 {
         .as_secs()
 }
 
-pub(super) fn expire(s: &mut State, _: f64, _: &mut rune::Tx) -> bool {
+pub(super) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    let expired = expire(s, clock, tx);
+    count_down(s, clock, tx) || expired
+}
+
+/// Keeps an open login's one-time code current.
+fn count_down(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    let Some(ends) = s.code_ends else {
+        return false;
+    };
+    let Some(revealed) = &mut s.revealed else {
+        return false;
+    };
+    let id = revealed.id.clone();
+    let Some(code) = &mut revealed.totp else {
+        return false;
+    };
+    let left = ((ends - clock) * 1000.).ceil() as i64;
+    if left <= 0 {
+        if s.busy {
+            tx.wake_at(clock + 1.);
+            return false;
+        }
+        revealed.totp = None;
+        s.code_ends = None;
+        s.run(Action::Totp(id));
+        return true;
+    }
+    let changed = (left + 999) / 1000 != (code.remaining_ms + 999) / 1000;
+    code.remaining_ms = left;
+    tx.wake_at(clock + 1.);
+    changed
+}
+
+fn expire(s: &mut State, _: f64, _: &mut rune::Tx) -> bool {
     let left = kept::left();
     if !s.vault.connected || (s.vault.expires > now() && !left) {
         return false;

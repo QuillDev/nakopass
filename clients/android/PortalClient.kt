@@ -48,11 +48,9 @@ internal class PortalSession(val origin: String, private val token: String) {
             for (index in 0 until rows.length()) {
                 val row = rows.getJSONObject(index)
                 val uris = row.getJSONArray("uris")
-                if ((0 until uris.length()).none { target.matches(uris.getString(it)) }) continue
-                if (otp && !row.getBoolean("has_totp")) continue
-                if (password && !row.getBoolean("has_password")) continue
                 val user = row.stringOrNull("username")
-                if (!password && !otp && user == null) continue
+                val login = SavedLogin((0 until uris.length()).map(uris::getString), user, row.getBoolean("has_password"), row.getBoolean("has_totp"))
+                if (!target.offers(login, otp, password)) continue
                 add(VaultLogin(row.getString("id"), row.getString("label"), user, row.stringOrNull("folder")))
             }
         }

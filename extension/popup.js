@@ -212,12 +212,38 @@ async function start() {
     return result;
   }
   let id;
+  let ticking;
+  function show(reply) {
+    pass(encoder.encode(reply), (p, n) => wasm.popup_reply(id, p, n));
+    host.wake();
+  }
+  // Keeps an open login's one-time code current.
+  function countDown(login, { code, remaining_ms }) {
+    const ends = performance.now() + remaining_ms;
+    clearInterval(ticking);
+    const timer = ticking = setInterval(async () => {
+      if (signal.aborted) return clearInterval(timer);
+      const left = ends - performance.now();
+      if (left > 0) return show(JSON.stringify({ kind: "tick", id: login, totp: { code, remaining_ms: Math.ceil(left) } }));
+      clearInterval(timer);
+      const next = await send({ type: "totp_login", id: login }).catch(() => null);
+      if (ticking !== timer || signal.aborted) return;
+      show(JSON.stringify({ kind: "tick", id: login, totp: next?.data ?? null }));
+      if (next?.data) countDown(login, next.data);
+    }, 1000);
+  }
   async function run(action, value, selected) {
+    if (action !== "copy") {
+      clearInterval(ticking);
+      ticking = null;
+    }
     const reply = await command(action, value, selected).catch(error =>
       JSON.stringify({ kind: "error", error: error.message || "Could not reach the extension" }));
     if (!reply || signal.aborted) return;
-    pass(encoder.encode(reply), (p, n) => wasm.popup_reply(id, p, n));
-    host.wake();
+    show(reply);
+    const { kind, secret, totp } = JSON.parse(reply);
+    if (kind === "secret" && secret.totp) countDown(secret.id, secret.totp);
+    if (kind === "totp" && totp) countDown(value, totp);
   }
   try {
     const logo = await icon;

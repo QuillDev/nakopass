@@ -51,7 +51,7 @@ enum Msg {
     Search(ui.FieldChange), Clear, Origin(ui.FieldChange), Password(ui.FieldChange), Eye, Submit, Choose(u64)
     Settings, Change, Connect, Back, Open(u64), DeleteLogin(u64), DeleteKey(u64), Delete
     Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, Scan, RefreshCode
-    Add, Edit(u64), Type(Input, ui.FieldChange), AddSite, Save
+    FocusMaster, Add, Edit(u64), Type(Input, ui.FieldChange), AddSite, Save
     CopyUser, CopyPassword, CopyCode, CopyNotes, CopyVersion
 }
 
@@ -60,6 +60,11 @@ struct State {
     origin: ui.TextField = ui.TextField {}, password: ui.TextField = ui.TextField {}, search: ui.TextField = ui.TextField {}
     form: LoginForm = LoginForm {}, secret: Option<Secret> = .None, visible: bool = false, error: str = "", copied: str = ""
     pending: str = "refresh"
+}
+
+fn State.wants_master(s: State) -> bool {
+    if s.page is .Connect { return false }
+    if s.vault.prompt is .Some(p) { p.password } else { false }
 }
 
 fn State.leave(mut s: State, move next: Page) {

@@ -22,6 +22,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
 import moe.quill.nativeui.BloodView
+import moe.quill.platform.ApkInstaller
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -165,7 +166,11 @@ class PassActivity : Activity() {
             "copy" -> { copy(value); send(JSONObject().put("kind", "copied")) }
             "setup" -> { setup(true); send(JSONObject().put("kind", "copied")) }
             "install" -> worker.execute {
-                val trouble = installUpdate(this, value)
+                val trouble = when (ApkInstaller.open(this, File(cacheDir, "update.apk"), value)) {
+                    ApkInstaller.Result.OPENED -> null
+                    ApkInstaller.Result.UNVERIFIED -> "Can't verify this update."
+                    ApkInstaller.Result.NO_INSTALLER -> "Couldn't open the Android installer."
+                }
                 main.post { if (!isDestroyed) send(if (trouble == null) JSONObject().put("kind", "copied") else JSONObject().put("kind", "error").put("error", trouble)) }
             }
             "leave", "close" -> moveTaskToBack(true)

@@ -18,5 +18,5 @@ nako-native/scripts/copy-web-host.sh "$out"
 
 cd ../extension
 rm -f "$archive"
-zip -qr "$archive" manifest.json ./*.js popup.html import.html scan.html popup.css icons/*.png LICENSE-lucide blood -x '*.test.js'
+zip -qr "$archive" manifest.json ./*.js popup.html import.html scan.html ./*.css icons/*.png LICENSE-lucide blood -x '*.test.js'
 unzip -tq "$archive"

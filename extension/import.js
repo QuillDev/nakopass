@@ -13,7 +13,7 @@ function setStatus(text, kind = "") {
 
 function pickFile(file) {
   selectedFile = file || null;
-  filename.textContent = selectedFile ? selectedFile.name : "Click to choose a Bitwarden .json file or drop it here";
+  filename.textContent = selectedFile ? selectedFile.name : "Choose a .json file or drop it here";
   runBtn.disabled = !selectedFile;
   setStatus("");
 }

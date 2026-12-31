@@ -5,13 +5,13 @@ fn host(origin: str) -> str { if origin.starts_with("https://") { origin[8..].cl
 fn State.draw(s: State, mut v: ui.View<Msg>, c: Colors) {
     let vault = s.vault
     let browsing = vault.connected && vault.prompt.is_none() && vault.armed.is_none() && (s.page is .List | .Settings)
-    let edge: f32 = if browsing { 16.0 } else { 18.0 }
-    let pad = ui.Insets { top: 16.0, left: edge, right: edge, bottom: 12.0 }
+    let pad = ui.Insets { top: 16.0, left: 16.0, right: 16.0, bottom: 12.0 }
     v.col("root", ui.Box { h: .Fill, pad, gap: 14.0, style: v.style(ui.Style { bg: .Some(c.page) }) }) { mut v =>
         if browsing {
             if s.page is .Settings { s.settings(mut v, c) } else { s.list(mut v, c) }
             return
         }
+        if vault.connected && vault.prompt.is_none() && vault.armed.is_none() && !(s.page is .Connect) { s.inner(mut v, c); return }
         let asking = vault.prompt.is_some() && !(s.page is .Connect)
         v.row("header", ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center }) { mut v =>
             logo(mut v, s.logo, 34.0)
@@ -20,12 +20,11 @@ fn State.draw(s: State, mut v: ui.View<Msg>, c: Colors) {
         }
         if asking && vault.prompt is .Some(p) { s.confirm(mut v, c, p); return }
         note(mut v, s.error, c.danger)
-        if !s.pending.is_empty() && !(s.page is .Detail(_) | .Add | .Edit(_)) {
+        if !s.pending.is_empty() {
             note(mut v, "Connecting to portal…", c.muted)
         } else if vault.origin.is_empty() || s.page is .Connect {
             v.text("heading", "Connect to Nako Portal", v.style(words(c.ink, 14.0, 1)))
-            nako.ui.entry(mut v, "portal", "Portal URL", "https://…", s.origin, c.field(true)) { move change => Msg.Origin(move change) }
-            v.on_key(.Enter, ui.Mods {}, .Connect)
+            c.entry(mut v, "portal", "Portal URL", "https://…", s.origin, { move change => Msg.Origin(move change) }, { mut v => v.on_key(.Enter, ui.Mods {}, .Connect) })
             v.row("connect", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 if !vault.origin.is_empty() { c.button(mut v, "Cancel", .Plain, .Back) }
                 c.button(mut v, "Connect", .Primary, .Connect)
@@ -34,35 +33,44 @@ fn State.draw(s: State, mut v: ui.View<Msg>, c: Colors) {
             v.text("site", vault.site ?? "", v.style(words(c.ink, 14.0, 1)))
             note(mut v, armed, c.muted)
             c.button(mut v, "Cancel", .Normal, .Cancel)
-        } else if s.page is .Detail(i) {
-            s.detail(mut v, c, i)
-        } else if s.page is .Add | .Edit(_) {
-            s.edit_form(mut v, c)
-        } else if s.page is .DeleteKey(i) {
-            let key = vault.keys[i]
-            remove(mut v, c, key.label, key.account ?? "", .Some(key.rp_id.clone()))
-        } else if s.page is .DeleteLogin(i) {
-            let login = vault.logins[i]
-            remove(mut v, c, login.label, login.username ?? "", .None)
         } else { note(mut v, vault.message, c.muted) }
     }
 }
 
-priv fn remove(mut v: ui.View<Msg>, c: Colors, label: str, account: str, site: Option<str>) {
-    let kind = if site.is_some() { "passkey" } else { "login" }
-    v.scroll("remove", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        v.text("title", label, v.style(words(c.ink, 14.0, 1)))
-        note(mut v, site ?? "", c.muted)
-        note(mut v, account, c.muted)
-        note(mut v, "Deleting this $kind removes it from your portal on every device.", c.muted)
-        v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-            c.button(mut v, "Cancel", .Plain, .Back)
-            c.button(mut v, "Delete $kind", .Danger, .Delete)
-        }
+/// The pages for one login or passkey.
+priv fn State.inner(s: State, mut v: ui.View<Msg>, c: Colors) {
+    let vault = s.vault
+    match s.page {
+        .Detail(i) => { let l = vault.logins[i]; c.heading(mut v, l.label, if l.uris.is_empty() { l.folder.clone() ?? "" } else { l.site() }) }
+        .Add => c.heading(mut v, "Add login")
+        .Edit(_) => c.heading(mut v, "Edit login")
+        .DeleteKey(_) => c.heading(mut v, "Delete passkey?")
+        _ => c.heading(mut v, "Delete login?")
+    }
+    note(mut v, s.error, c.danger)
+    match s.page {
+        .Detail(i) => s.detail(mut v, c, i)
+        .DeleteKey(i) => { let key = vault.keys[i]; s.remove(mut v, c, key.label, key.account.clone() ?? "", key.rp_id) }
+        .DeleteLogin(i) => { let login = vault.logins[i]; s.remove(mut v, c, login.label, login.username.clone() ?? "") }
+        _ => s.edit_form(mut v, c)
     }
 }
 
-fn master_id() -> ui.Id { ui.Id.root().child("root").child("prompt").child("master").child("password").child("master").child("typed") }
+priv fn State.remove(s: State, mut v: ui.View<Msg>, c: Colors, label: str, account: str, site: str = "") {
+    let ready = s.pending.is_empty()
+    v.scroll("remove", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.text("title", label, v.style(words(c.ink, 14.0, 1)))
+        note(mut v, site, c.muted)
+        note(mut v, account, c.muted)
+        note(mut v, "This removes it from your portal on every device.", c.muted)
+    }
+    v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        c.button(mut v, "Cancel", .Plain, .Back, 32.0, ready)
+        c.button(mut v, if ready { "Delete" } else { "Deleting…" }, .Danger, .Delete, 32.0, ready)
+    }
+}
+
+fn master_id() -> ui.Id { ui.Id.root().child("root").child("prompt").child("master").child("password").child("entry").child("typed") }
 
 priv fn State.confirm(s: State, mut v: ui.View<Msg>, c: Colors, p: Prompt) {
     let offer = p.sign_in || p.account.is_some()
@@ -108,11 +116,10 @@ priv fn State.confirm(s: State, mut v: ui.View<Msg>, c: Colors, p: Prompt) {
                         note(mut v, portal, c.muted)
                     }
                 }
-                v.row("password", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
-                    nako.ui.entry(mut v, "master", "Master password", "Enter your master password", s.password, c.field(), { move change => Msg.Password(move change) }, .Fill, nako.ui.Icon {}, !s.visible, !ready)
+                c.entry(mut v, "password", "Master password", "Enter your master password", s.password, { move change => Msg.Password(move change) }, { mut v =>
                     v.on_key(.Enter, ui.Mods {}, .Submit)
-                    c.tool(mut v, "Toggle password visibility", if s.visible { HIDE } else { EYE }, .Eye, 28.0)
-                }
+                    c.eye(mut v, s.visible, 28.0)
+                }, nako.ui.Icon {}, !s.visible, !ready)
             }
         }
         note(mut v, s.error, c.danger)

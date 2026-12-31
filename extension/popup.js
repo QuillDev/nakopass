@@ -105,8 +105,8 @@ async function snapshot() {
     keys: allPasskeys.map(({ name, rp_id, label, account }) => ({
       name, rp_id, label, account, here: state.tabAllowed && localKeys.has(name),
     })),
-    logins: allLogins.map(({ id, label, username, uris, folder, has_password, has_totp, has_notes }) => ({
-      id, label, username, uris, folder, has_password, has_totp, has_notes, here: state.tabAllowed && localLogins.has(id),
+    logins: allLogins.map(({ id, label, username, uris, folder, has_password, has_totp }) => ({
+      id, label, username, uris, folder, has_password, has_totp, here: state.tabAllowed && localLogins.has(id),
     })),
   };
 }

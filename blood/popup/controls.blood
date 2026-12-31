@@ -20,15 +20,15 @@ const DOWNLOAD: str = "M12 17V3m-6 8 6 6 6-6M4 21h16"
 const SCAN: str = "M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M4 12h16"
 const PLUG: str = "M12 22v-5M9 8V2m6 6V2M5 8h14M7 8v4a5 5 0 0 0 10 0V8"
 
-struct Colors { page: ui.Color, ink: ui.Color, muted: ui.Color, fill: ui.Color, line: ui.Color, hover: ui.Color, danger: ui.Color }
+struct Colors { page: ui.Color, ink: ui.Color, muted: ui.Color, fill: ui.Color, line: ui.Color, hover: ui.Color, danger: ui.Color, accent: ui.Color }
 
 fn rgb(n: u32) -> ui.Color { ui.Color.from_rgb(n, 1.0) }
 
 fn colors(dark: bool) -> Colors {
     if dark {
-        Colors { page: rgb(0x09090b), ink: rgb(0xececef), muted: rgb(0x8e8e99), fill: rgb(0x17171b), line: rgb(0x2d2d30), hover: rgb(0x232327), danger: rgb(0xf87171) }
+        Colors { page: rgb(0x09090b), ink: rgb(0xececef), muted: rgb(0x8e8e99), fill: rgb(0x17171b), line: rgb(0x2d2d30), hover: rgb(0x232327), danger: rgb(0xf87171), accent: rgb(0xdb2777) }
     } else {
-        Colors { page: rgb(0xfbfbfc), ink: rgb(0x18181b), muted: rgb(0x6b6b76), fill: rgb(0xf1f1f4), line: rgb(0xdddddf), hover: rgb(0xe8e8ec), danger: rgb(0xdc2626) }
+        Colors { page: rgb(0xfbfbfc), ink: rgb(0x18181b), muted: rgb(0x6b6b76), fill: rgb(0xf1f1f4), line: rgb(0xdddddf), hover: rgb(0xe8e8ec), danger: rgb(0xdc2626), accent: rgb(0xdb2777) }
     }
 }
 
@@ -57,21 +57,54 @@ enum Kind { Normal, Primary, Danger, Plain }
 fn Colors.button(c: Colors, mut v: ui.View<Msg>, label: str, kind: Kind, move msg: Msg, h: f32 = 32.0, enabled: bool = true) {
     let large = h >= 40.0
     let ink = if kind is .Danger { c.danger } else if kind is .Primary { rgb(0xffffff) } else { c.ink }
-    let bg = if kind is .Plain { ui.Color.clear() } else if kind is .Primary { rgb(0xdb2777) } else { c.fill }
+    let bg = if kind is .Plain { ui.Color.clear() } else if kind is .Primary { c.accent } else { c.fill }
     let look = ui.Style { bg: .Some(bg), hover_bg: .Some(if kind is .Primary { rgb(0xc8236b) } else { c.hover }), radius: h / 2.0, pad: ui.Insets.xy(12.0, 0.0), ..words(ink, if large { 14.0 } else { 13.0 }, 1) }
     nako.ui.action(mut v, label, label, h, look, enabled, move msg, nako.ui.Icon {}, 8.0, if large { .Fill } else { .Hug })
 }
 
-fn Colors.field(c: Colors, framed: bool = false) -> nako.ui.EntryLook {
-    let look = ui.Style { bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 0.0), radius: 20.0, border: .Some(c.line), border_w: if framed { 1.0 } else { 0.0 }, ..words(c.ink, 14.0) }
-    nako.ui.EntryLook { h: 40.0, look, hint: .Some(c.muted) }
+/// A box to type in. `tail` goes at its end, and any key it adds first belongs to the box.
+@inline
+fn Colors.entry(c: Colors, mut v: ui.View<Msg>, key: str, label: str, hint: str, field: ui.TextField, send: |move ui.FieldChange| -> Msg, tail: |mut ui.View<Msg>| -> (), mark: nako.ui.Icon = nako.ui.Icon {}, secret: bool = false, locked: bool = false) {
+    v.row(key, ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
+        let look = ui.Style { bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 0.0), radius: 20.0, ..words(c.ink, 14.0) }
+        nako.ui.entry(mut v, "entry", label, hint, field, nako.ui.EntryLook { h: 40.0, look, hint: .Some(c.muted) }, { move change => send(move change) }, .Fill, mark, secret, locked)
+        tail(mut v)
+    }
+}
+
+fn Colors.eye(c: Colors, mut v: ui.View<Msg>, visible: bool, size: f32 = 32.0) {
+    c.tool(mut v, if visible { "Hide password" } else { "Show password" }, if visible { HIDE } else { EYE }, .Eye, size)
+}
+
+/// The top of every page but the list, with the way back.
+fn Colors.heading(c: Colors, mut v: ui.View<Msg>, title: str, detail: str = "") {
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.row("heading", ui.Box { h: .Fixed(40.0), gap: 6.0, align: .Center }) { mut v =>
+        c.tool(mut v, "Back", BACK, .Back, 40.0)
+        v.col("titles", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "title", title, words(c.ink, if detail.is_empty() { 17.0 } else { 15.0 }, 2))
+            if !detail.is_empty() { line(mut v, "detail", detail, words(c.muted, 12.0)) }
+        }
+    }
+}
+
+/// A saved value under its label, with its buttons.
+@inline
+fn Colors.value(c: Colors, mut v: ui.View<Msg>, label: str, text: str, tools: |mut ui.View<Msg>| -> ()) {
+    v.row(label, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("value", ui.Box { gap: 2.0 }) { mut v =>
+            note(mut v, label, c.muted)
+            v.label_styled(text, v.style(words(c.ink, 14.0, 1)))
+        }
+        tools(mut v)
+    }
 }
 
 /// The seconds a one-time code has left, in a ring that empties as they run out.
 fn Colors.countdown(c: Colors, mut v: ui.View<Msg>, code: Code) {
     let seconds = std.num.max(1, (code.remaining_ms + 999) / 1000)
     let left = std.num.clamp(seconds.to_f32() * 1000.0 / std.num.max(code.period_ms, 1).to_f32(), 0.0, 1.0)
-    let ink = if seconds <= 5 { c.danger } else { rgb(0xdb2777) }
+    let ink = if seconds <= 5 { c.danger } else { c.accent }
     v.stack("countdown", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
         v.canvas_static("ring", ui.Size { w: 32.0, h: 32.0 }) { mut p =>
             let middle = ui.canvas.Pt.new(16.0, 16.0)

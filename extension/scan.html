@@ -5,40 +5,17 @@
 <meta name="color-scheme" content="light dark">
 <title>Google Authenticator · nakopass</title>
 <link rel="icon" href="icons/icon-32.png">
+<link rel="stylesheet" href="page.css">
 <style>
-  @font-face { font-family: Inter; src: url(blood/inter.woff2); font-weight: 100 900; }
-  body {
-    --muted: light-dark(#52525b, #a1a1aa);
-    --line: light-dark(#e4e4e7, #27272a);
-    margin: 0;
-    min-height: 100dvh;
-    display: grid;
-    place-items: center;
-    background: light-dark(#fbfbfc, #09090b);
-    color: light-dark(#18181b, #f4f4f5);
-    font: 14px/1.5 Inter, system-ui, sans-serif;
-  }
-  main { width: min(400px, 100vw - 40px); padding: 24px 0; overflow-wrap: anywhere; }
-  header, footer { display: flex; align-items: center; gap: 10px; }
-  header img { width: 32px; height: 32px; border-radius: 8px; }
-  h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -.025em; }
-  p { margin: 16px 0 0; color: var(--muted); }
-  p:empty { display: none; }
   #camera { position: relative; margin: 16px auto 0; width: min(100%, max(220px, 100dvh - 300px)); }
-  video { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 16px; transform: scaleX(-1); background: #18181b; }
+  video { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 16px; transform: scaleX(-1); background: #17171b; }
   svg { position: absolute; inset: 8%; width: 84%; stroke: white; stroke-width: 3; stroke-linecap: round; fill: none; }
   #progress { color: inherit; font-weight: 500; }
-  #warning { color: light-dark(#b42318, #fda4af); }
+  #warning { color: var(--danger); }
   ul { margin: 16px 0 0; padding: 0; max-height: 46dvh; overflow: auto; list-style: none; }
   li { padding: 10px 0; border-top: 1px solid var(--line); font-weight: 500; }
   li:last-child { border-bottom: 1px solid var(--line); }
   li span { display: block; font-size: 13px; color: var(--muted); font-weight: 400; }
-  footer { margin-top: 24px; justify-content: end; }
-  button { border: none; border-radius: 999px; padding: 0 16px; height: 38px; font: inherit; font-weight: 500; cursor: pointer; }
-  #cancel { background: light-dark(#eaeaec, #27272a); color: inherit; }
-  #action { background: #db2777; color: white; }
-  button:hover { filter: brightness(.93); }
-  button:disabled { opacity: .6; cursor: default; }
 </style>
 <body>
 <main>
@@ -59,7 +36,7 @@
   <p id="privacy">Video stays on this computer. You’ll review the accounts before saving.</p>
   <footer>
     <button id="cancel">Cancel</button>
-    <button id="action" disabled>Start camera</button>
+    <button id="action" class="main" disabled>Start camera</button>
   </footer>
 </main>
 <script type="module" src="scan.js"></script>

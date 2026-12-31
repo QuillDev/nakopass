@@ -169,7 +169,7 @@ fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
         .Change => { s.leave(.Connect); s.origin.set(s.vault.origin) }
         .Connect => s.ask("connect", s.origin.value.trim())
         .Back => {
-            if s.page is .Edit(i) { s.leave(.Detail(i)); s.ask("reveal_login", s.vault.logins[i].id.clone()) }
+            if s.page is .Edit(i) | .DeleteLogin(i) { s.leave(.Detail(i)); s.ask("reveal_login", s.vault.logins[i].id.clone()) }
             else { s.leave(if s.page is .Connect && s.vault.connected { .Settings } else { .List }) }
         }
         .Add => { s.leave(.Add); s.form.sites.push(ui.TextField {}) }

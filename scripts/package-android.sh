@@ -62,7 +62,7 @@ sed \
   -o "$work/raw.apk" \
   "$work/res.zip"
 
-java_sources=(blood/nako-native/android-view/src/moe/quill/nativeui/*.java)
+java_sources=(blood/nako-native/platform/android/view/src/moe/quill/nativeui/*.java)
 kt_sources=(
   android/*.kt
 )

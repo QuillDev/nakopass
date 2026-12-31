@@ -1,0 +1,25 @@
+namespace scanner
+
+shareable extern service Chrome {
+    fn reply(data: [u8]) = "scan_reply";
+}
+
+@export("scan_open")
+pub fn open() -> u64 { std.hot.box_new(authenticator.Batch {}) }
+
+// Camera frames produce progress or labels only. Keep the actual TOTP data
+// inside the scanner until the user confirms the import.
+@export("scan_frame")
+pub fn frame(id: u64, pixels: [u8], width: u32, height: u32) -> u32 needs { Chrome } {
+    let bytes = qr.decode_rgba(pixels, width.to_u64(), height.to_u64()) ?? return 0
+    let update = std.hot.with_box_mut<authenticator.Batch, Option<authenticator.Update>>(id) { mut batch => batch.scan(bytes) } ?? return 1
+    Chrome.reply(std.json.encode(update))
+    2
+}
+
+@export("scan_import")
+pub fn payload(id: u64) needs { Chrome } {
+    std.hot.with_box<authenticator.Batch, ()>(id) { batch =>
+        if batch.export_json() is .Some(json) { Chrome.reply(json) }
+    }
+}

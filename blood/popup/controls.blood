@@ -1,0 +1,90 @@
+namespace popup
+
+const BACK: str = "m12 19-7-7 7-7M5 12h15"
+const NEXT: str = "m9 18 6-6-6-6"
+const CLOSE: str = "M6 6l12 12M6 18 18 6"
+const REFRESH: str = "M3 12a9 9 0 0 1 15-6.7l3 3M21 3v6h-6M21 12a9 9 0 0 1-15 6.7l-3-3M3 21v-6h6"
+const KEY: str = "M7 17h3v-3h3l1-1a6 6 0 1 0-4-4l-8 8v5h5zM17 7h.2"
+const LOCK: str = "M6 10h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM7 10V7a5 5 0 0 1 10 0v3"
+const CLOCK: str = "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2"
+const USER: str = "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"
+const EYE: str = "M2 12a11 11 0 0 1 20 0 11 11 0 0 1-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
+const HIDE: str = "M2 2l20 20M9 5a11 11 0 0 1 13 7l-3 4M6 6l-4 6a11 11 0 0 0 14 6M9 9a3 3 0 0 0 5 5"
+const COPY: str = "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"
+const CHECK: str = "M20 6 9 17l-5-5"
+const MORE: str = "M4 12h.4M12 12h.4M20 12h.4"
+const PLUS: str = "M12 5v14M5 12h14"
+const SEARCH: str = "m21 21-4.34-4.34M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0"
+const GEAR: str = "M10 2h4l.7 2.5 2.4 1.4 2.5-.6 2 3.5-1.8 1.9v2.6l1.8 1.9-2 3.5-2.5-.6-2.4 1.4L14 22h-4l-.7-2.5-2.4-1.4-2.5.6-2-3.5 1.8-1.9v-2.6L2.4 8.8l2-3.5 2.5.6 2.4-1.4ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
+const DOWNLOAD: str = "M12 17V3m-6 8 6 6 6-6M4 21h16"
+const SCAN: str = "M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M4 12h16"
+const PLUG: str = "M12 22v-5M9 8V2m6 6V2M5 8h14M7 8v4a5 5 0 0 0 10 0V8"
+
+struct Colors { page: ui.Color, ink: ui.Color, muted: ui.Color, fill: ui.Color, line: ui.Color, hover: ui.Color, danger: ui.Color }
+
+fn rgb(n: u32) -> ui.Color { ui.Color.from_rgb(n, 1.0) }
+
+fn colors(dark: bool) -> Colors {
+    if dark {
+        Colors { page: rgb(0x09090b), ink: rgb(0xececef), muted: rgb(0x8e8e99), fill: rgb(0x17171b), line: rgb(0x2d2d30), hover: rgb(0x232327), danger: rgb(0xf87171) }
+    } else {
+        Colors { page: rgb(0xfbfbfc), ink: rgb(0x18181b), muted: rgb(0x6b6b76), fill: rgb(0xf1f1f4), line: rgb(0xdddddf), hover: rgb(0xe8e8ec), danger: rgb(0xdc2626) }
+    }
+}
+
+fn words(ink: ui.Color, size: f32, face: u8 = 0) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(ink) } }
+
+fn note(mut v: ui.View<Msg>, text: str, color: ui.Color) {
+    if !text.is_empty() { v.label_styled(text, v.style(words(color, 13.0))) }
+}
+
+fn line(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style) {
+    v.text_box(key, label, .Fill, .Fixed(look.font.effective_pt() * 1.4), v.style(look))
+}
+
+fn icon(path: str, color: ui.Color, size: f32 = 18.0) -> nako.ui.Icon { nako.ui.Icon { path: path.clone(), ink: .Some(color), size } }
+
+fn Colors.ghost(c: Colors) -> ui.Style { ui.Style { hover_bg: .Some(c.hover), radius: 9.0, pad: ui.Insets.all(0.0) } }
+
+fn Colors.tool(c: Colors, mut v: ui.View<Msg>, title: str, path: str, move msg: Msg, size: f32 = 32.0) {
+    let look = ui.Style { radius: size / 2.0, ..c.ghost() }
+    nako.ui.icon_action(mut v, title, title, icon(path, c.muted, if size >= 40.0 { 20.0 } else { 16.0 }), look, move msg, size)
+}
+
+@derive(Copy)
+enum Kind { Normal, Primary, Danger, Plain }
+
+fn Colors.button(c: Colors, mut v: ui.View<Msg>, label: str, kind: Kind, move msg: Msg, h: f32 = 32.0, enabled: bool = true) {
+    let large = h >= 40.0
+    let ink = if kind is .Danger { c.danger } else if kind is .Primary { rgb(0xffffff) } else { c.ink }
+    let bg = if kind is .Plain { ui.Color.clear() } else if kind is .Primary { rgb(0xdb2777) } else { c.fill }
+    let look = ui.Style { bg: .Some(bg), hover_bg: .Some(if kind is .Primary { rgb(0xc8236b) } else { c.hover }), radius: h / 2.0, pad: ui.Insets.xy(12.0, 0.0), ..words(ink, if large { 14.0 } else { 13.0 }, 1) }
+    nako.ui.action(mut v, label, label, h, look, enabled, move msg, nako.ui.Icon {}, 8.0, if large { .Fill } else { .Hug })
+}
+
+fn Colors.field(c: Colors, framed: bool = false) -> nako.ui.EntryLook {
+    let look = ui.Style { bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 0.0), radius: 20.0, border: .Some(c.line), border_w: if framed { 1.0 } else { 0.0 }, ..words(c.ink, 14.0) }
+    nako.ui.EntryLook { h: 40.0, look, hint: .Some(c.muted) }
+}
+
+fn logo(mut v: ui.View<Msg>, image_id: ui.ImageId, size: f32) {
+    v.stack("logo", ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { radius: size * 0.25, clip_children: true }) }) { mut v =>
+        v.image("picture", ui.Size { w: size, h: size }, image_id)
+    }
+}
+
+@derive(Copy)
+enum RowEnd { Next, None }
+
+fn Colors.item(c: Colors, mut v: ui.View<Msg>, key: str, path: str, move msg: Msg, label: str, detail: str = "", end: RowEnd = .Next, enabled: bool = true) {
+    let room = ui.Box { h: .Fixed(if detail.is_empty() { 44.0 } else { 57.0 }), gap: 10.0, align: .Center }
+    let look = ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..c.ghost() }
+    nako.ui.press(mut v, key, if detail.is_empty() { label } else { "$label, $detail" }, room, look, enabled, move msg) { mut v =>
+        icon(path, c.muted).draw(mut v)
+        v.col("labels", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "label", label, words(c.ink, 14.0, 1))
+            if !detail.is_empty() { line(mut v, "detail", detail, words(c.muted, 12.0)) }
+        }
+        if end is .Next { v.row("next", ui.Box { w: .Hug }) { mut v => icon(NEXT, c.muted, 16.0).draw(mut v) } }
+    }
+}

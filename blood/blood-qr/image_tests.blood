@@ -1,0 +1,49 @@
+namespace qr
+
+// qrencode -s 1 -m 0 -l H blood-qr, leftmost module in the low bit.
+priv const ROWS: [u64; 25] = [
+    0x1fdbb7f, 0x104ab41, 0x175ed5d, 0x175365d, 0x175985d,
+    0x1051341, 0x1fd557f, 0x001c100, 0x1cecb5c, 0x05d983f,
+    0x1d476c6, 0x11e8833, 0x0e595e8, 0x046baab, 0x1d3ee7d,
+    0x0009cb5, 0x17fc849, 0x011bb00, 0x1b5887f, 0x1310841,
+    0x07f135d, 0x15bb35d, 0x10d695d, 0x10c5e41, 0x1c6887f,
+]
+
+test "a mirrored negative with damaged data still returns the original bytes" {
+    let rows = ROWS
+    rows[24] = rows[24] ^ 0x1e00000
+    let frame = Vec.filled<u8>(108 * 99, 15)
+    for y in 0..75 {
+        for x in 0..75 {
+            if (rows[y / 3] >> (x / 3)) & 1 != 0 { frame[(y + 12) * 108 + 89 - x] = 215 }
+        }
+    }
+    assert decode(frame, 108, 99) == .Some(std.bytes.of_str("blood-qr"))
+}
+
+test "a small out-of-focus code still returns the original bytes" {
+    let frame = Vec.filled<u8>(99 * 99, 255)
+    for y in 0..75 {
+        for x in 0..75 {
+            if (ROWS[y / 3] >> (x / 3)) & 1 != 0 { frame[(y + 12) * 99 + x + 12] = 0 }
+        }
+    }
+    // Blur the three-pixel modules with a five-pixel box filter.
+    let soft = Vec.filled<u8>(99 * 99, 255)
+    for y in 2..97 {
+        for x in 2..97 {
+            let sum: u64 = 0
+            for j in y - 2..=y + 2 {
+                for i in x - 2..=x + 2 { sum += frame[j * 99 + i].to_u64() }
+            }
+            soft[y * 99 + x] = (sum / 25).to_u8()
+        }
+    }
+    assert decode(soft, 99, 99) == .Some(std.bytes.of_str("blood-qr"))
+}
+
+test "a blank frame or a missing row is not a symbol" {
+    let frame = Vec.filled<u8>(32 * 32, 255)
+    assert decode(frame, 32, 32).is_none()
+    assert decode(frame, 32, 33).is_none()
+}

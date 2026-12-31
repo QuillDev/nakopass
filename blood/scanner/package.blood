@@ -1,0 +1,6 @@
+Package {
+    name: "scanner"
+    caps: []
+    ffi: Ffi { symbols: ["scan_open", "scan_frame", "scan_import", "scan_reply"], common: Link { ld_flags: ["--allow-undefined"] } }
+    deps: [Dep { name: "blood-qr" }, Dep { name: "authenticator" }]
+}

@@ -1,0 +1,227 @@
+namespace popup
+
+@derive(std.Json)
+struct Account { name: str, label: str, detail: Option<str> }
+
+@derive(std.Json)
+struct Prompt {
+    host: str, password: bool, account: Option<str>, accounts: Vec<Account> = []
+    @std.Json(rename: "signIn") sign_in: bool = false
+}
+
+@derive(std.Json)
+struct Passkey { name: str, label: str, account: Option<str>, rp_id: str, here: bool }
+
+@derive(std.Json)
+struct Login {
+    id: str, label: str, username: Option<str>, folder: Option<str>, uris: Vec<str> = []
+    has_password: bool = false, has_totp: bool = false, here: bool
+}
+
+@derive(std.Json)
+struct Code { code: str, remaining_ms: i64 }
+
+@derive(std.Json)
+struct Secret { id: str, username: Option<str>, password: Option<str>, notes: Option<str>, has_totp: bool = false, totp: Option<Code> }
+
+@derive(std.Json)
+struct Vault {
+    origin: str = "", connected: bool = false, message: str = "", site: Option<str> = .None, armed: Option<str> = .None
+    keys: Vec<Passkey> = [], logins: Vec<Login> = [], prompt: Option<Prompt> = .None
+}
+
+@derive(std.Json)
+struct Reply { kind: str, vault: Option<Vault>, secret: Option<Secret>, id: Option<str>, totp: Option<Code>, error: Option<str> }
+
+/// What the login form sends. An empty OTP secret keeps the saved one.
+@derive(std.Json)
+struct LoginSave { label: str, username: str, password: str, totp_secret: str, uris: Vec<str> }
+
+struct LoginForm {
+    label: ui.TextField = ui.TextField {}, username: ui.TextField = ui.TextField {}, password: ui.TextField = ui.TextField {}
+    totp: ui.TextField = ui.TextField {}, sites: Vec<ui.TextField> = []
+}
+
+@derive(Copy)
+enum Input { Label, Username, Password, Totp, Site(u64) }
+
+@derive(Copy)
+enum Page { List, Add, Edit(u64), Settings, Connect, Detail(u64), DeleteLogin(u64), DeleteKey(u64) }
+enum Msg {
+    Search(ui.FieldChange), Clear, Origin(ui.FieldChange), Password(ui.FieldChange), Eye, Submit, Choose(u64)
+    Settings, Change, Connect, Back, Open(u64), DeleteLogin(u64), DeleteKey(u64), Delete
+    Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, Scan, RefreshCode
+    FocusMaster, Add, Edit(u64), Type(Input, ui.FieldChange), AddSite, Save
+    CopyUser, CopyPassword, CopyCode, CopyNotes, CopyVersion
+}
+
+struct State {
+    version: str, logo: ui.ImageId = ui.ImageId.none(), vault: Vault = Vault {}, page: Page = .List
+    origin: ui.TextField = ui.TextField {}, password: ui.TextField = ui.TextField {}, search: ui.TextField = ui.TextField {}
+    form: LoginForm = LoginForm {}, secret: Option<Secret> = .None, visible: bool = false, error: str = "", copied: str = ""
+    pending: str = "refresh"
+}
+
+fn State.wants_master(s: State) -> bool {
+    if s.page is .Connect { return false }
+    if s.vault.prompt is .Some(p) { p.password } else { false }
+}
+
+fn State.leave(mut s: State, move next: Page) {
+    s.page = move next
+    s.secret = .None
+    s.form = LoginForm {}
+    s.visible = false
+    s.password.set("")
+    s.error = ""
+    s.copied = ""
+}
+
+fn filled(text: str) -> ui.TextField {
+    let field = ui.TextField {}
+    field.set(text)
+    field
+}
+
+fn State.edit(mut s: State, i: u64) {
+    let .Some(one) = s.secret else { return }
+    let l = s.vault.logins[i]
+    let sites: Vec<ui.TextField> = []
+    for uri in l.uris { sites.push(filled(uri)) }
+    if sites.is_empty() { sites.push(ui.TextField {}) }
+    let form = LoginForm { label: filled(l.label), username: filled(one.username ?? ""), password: filled(one.password ?? ""), sites }
+    s.leave(.Edit(i))
+    s.form = move form
+}
+
+fn LoginForm.saved(f: LoginForm) -> LoginSave {
+    let uris: Vec<str> = []
+    for site in f.sites {
+        let text = site.value.trim()
+        // Autofill only matches a full HTTPS address.
+        if !text.is_empty() { uris.push(if text.contains("://") { text.clone() } else { "https://$text" }) }
+    }
+    LoginSave { label: f.label.value.clone(), username: f.username.value.clone(), password: f.password.value.clone(), totp_secret: f.totp.value.clone(), uris }
+}
+
+fn State.finish(mut s: State, move reply: Reply) {
+    // The code counts down on its own, whatever else is under way.
+    if reply.kind == "tick" {
+        if s.page is .Detail(_) && move std.mem.replace(mut s.secret, .None) is .Some(one) {
+            s.secret = .Some(if reply.id == .Some(one.id.clone()) { Secret { totp: move reply.totp, ..one } } else { one })
+        }
+        return
+    }
+    s.pending = ""
+    if reply.kind == "vault" && move reply.vault is .Some(vault) {
+        if !vault.connected || vault.origin != s.vault.origin { s.search.set("") }
+        if !vault.origin.is_empty() { s.origin.set(vault.origin) }
+        s.leave(.List)
+        s.vault = move vault
+        return
+    }
+    if reply.kind == "copied" { return }
+    if s.page is .Detail(i) {
+        let id = s.vault.logins[i].id
+        if reply.kind == "secret" && move reply.secret is .Some(one) && one.id == id {
+            s.secret = .Some(move one)
+            return
+        }
+        if reply.kind == "totp" && reply.id == .Some(id.clone()) && reply.totp.is_some() {
+            if move std.mem.replace(mut s.secret, .None) is .Some(one) {
+                s.secret = .Some(Secret { totp: move reply.totp, ..one })
+                return
+            }
+        }
+        if s.secret.is_none() { s.leave(.List) }
+    }
+    s.copied = ""
+    s.error = reply.error ?? "Unexpected portal response"
+}
+
+@derive(abi.C)
+shareable extern service Chrome {
+    fn send(action: [u8], value: [u8], selected: [u8]) = "popup_send";
+}
+
+fn State.ask(mut s: State, action: str, value: str = "", selected: str = "") needs { Chrome } {
+    s.pending = action.clone()
+    s.error = ""
+    s.copied = ""
+    Chrome.send(action, value, selected)
+}
+
+fn State.clipboard(mut s: State, text: str, label: str) needs { Chrome } {
+    s.ask("copy", text)
+    s.copied = "Copied $label"
+}
+
+fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
+    if msg is .Close { s.ask("close"); return }
+    if !s.pending.is_empty() { return }
+    match msg {
+        .Search(change) => { let _ = s.search.apply_change(change) }
+        .Clear => s.search.set("")
+        .Origin(change) => { let _ = s.origin.apply_change(change) }
+        .Password(change) => { if s.password.apply_change(change) is .Changed { s.error = "" } }
+        .Eye => { s.visible = !s.visible }
+        .Settings => s.leave(.Settings)
+        .Change => { s.leave(.Connect); s.origin.set(s.vault.origin) }
+        .Connect => s.ask("connect", s.origin.value.trim())
+        .Back => {
+            if s.page is .Edit(i) { s.leave(.Detail(i)); s.ask("reveal_login", s.vault.logins[i].id.clone()) }
+            else { s.leave(if s.page is .Connect && s.vault.connected { .Settings } else { .List }) }
+        }
+        .Add => { s.leave(.Add); s.form.sites.push(ui.TextField {}) }
+        .Edit(i) => s.edit(i)
+        .Type(at, change) => {
+            match at {
+                .Label => { let _ = s.form.label.apply_change(change) }
+                .Username => { let _ = s.form.username.apply_change(change) }
+                .Password => { let _ = s.form.password.apply_change(change) }
+                .Totp => { let _ = s.form.totp.apply_change(change) }
+                .Site(i) => { if i < s.form.sites.len() { let _ = s.form.sites[i].apply_change(change) } }
+            }
+        }
+        .AddSite => s.form.sites.push(ui.TextField {})
+        .Save => s.ask("save_login", std.json.encode(s.form.saved()), if s.page is .Edit(i) { s.vault.logins[i].id.clone() } else { "" })
+        .Submit => {
+            if s.vault.prompt is .Some(p) && p.accounts.len() <= 1 {
+                let password = std.mem.take(mut s.password.value)
+                s.password.set("")
+                s.visible = false
+                s.ask("submit", password, if p.accounts.len() == 1 { p.accounts[0].name } else { "" })
+            }
+        }
+        .Choose(i) => {
+            if s.vault.prompt is .Some(p) && !p.password && i < p.accounts.len() { s.ask("submit", "", p.accounts[i].name) }
+        }
+        .Browser => s.ask("browser")
+        .Refresh => s.ask("refresh")
+        .Lock => s.ask("lock")
+        .Import => s.ask("open_import")
+        .Scan => s.ask("scan")
+        .Use(i) => s.ask("use", s.vault.keys[i].name.clone())
+        .Cancel => s.ask("cancel")
+        .Fill(i) => s.ask("fill_login", s.vault.logins[i].id.clone())
+        .Open(i) => { s.leave(.Detail(i)); s.ask("reveal_login", s.vault.logins[i].id.clone()) }
+        .DeleteLogin(i) => s.leave(.DeleteLogin(i))
+        .DeleteKey(i) => s.leave(.DeleteKey(i))
+        .Delete => {
+            if s.page is .DeleteLogin(i) { s.ask("remove_login", s.vault.logins[i].id.clone()) }
+            if s.page is .DeleteKey(i) { s.ask("remove", s.vault.keys[i].name.clone()) }
+        }
+        .CopyVersion => s.clipboard(s.version.clone(), "version")
+        _ => {
+            let .Some(one) = s.secret else { return }
+            match msg {
+                .RefreshCode => s.ask("totp_login", one.id)
+                .CopyUser => s.clipboard(one.username ?? "", "username")
+                .CopyPassword => s.clipboard(one.password ?? "", "password")
+                .CopyCode => { if one.totp is .Some(code) { s.clipboard(code.code, "OTP") } }
+                .CopyNotes => s.clipboard(one.notes ?? "", "notes")
+                _ => {}
+            }
+        }
+    }
+}

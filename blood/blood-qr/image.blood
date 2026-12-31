@@ -1,0 +1,107 @@
+namespace qr
+
+struct Image { width: u64, height: u64, pixels: Vec<u8> }
+
+fn Image.at(image: Image, x: u64, y: u64) -> u8 { image.pixels[y * image.width + x] }
+
+// Threshold each tile against the local range. A flat region, such as the
+// inside of a large finder, uses the frame range instead of amplifying noise.
+priv fn Image.threshold(mut image: Image) {
+    let cols = (image.width + 7) / 8
+    let rows = (image.height + 7) / 8
+    let low = Vec.filled<u8>(cols * rows, 255)
+    let high = Vec.filled<u8>(cols * rows, 0)
+    let darkest: u8 = 255
+    let lightest: u8 = 0
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let tile = y / 8 * cols + x / 8
+            let value = image.at(x, y)
+            low[tile] = std.num.min(low[tile], value)
+            high[tile] = std.num.max(high[tile], value)
+            darkest = std.num.min(darkest, value)
+            lightest = std.num.max(lightest, value)
+        }
+    }
+    for row in 0..rows {
+        for col in 0..cols {
+            let dark: u8 = 255
+            let light: u8 = 0
+            for j in std.num.max(row, 2) - 2..std.num.min(row + 3, rows) {
+                for i in std.num.max(col, 2) - 2..std.num.min(col + 3, cols) {
+                    dark = std.num.min(dark, low[j * cols + i])
+                    light = std.num.max(light, high[j * cols + i])
+                }
+            }
+            if light - dark < 24 { dark = darkest; light = lightest }
+            let pivot = dark + (light - dark) / 2
+            for y in row * 8..std.num.min(row * 8 + 8, image.height) {
+                for x in col * 8..std.num.min(col * 8 + 8, image.width) {
+                    let at = y * image.width + x
+                    image.pixels[at] = if image.pixels[at] <= pivot { 1 } else { 0 }
+                }
+            }
+        }
+    }
+}
+
+priv fn valid(w: u64, h: u64) -> bool { w >= 21 && h >= 21 && w <= 8192 && h <= 8192 && w * h <= 16777216 }
+
+/// Decode one Model 2 symbol in a packed, top-to-bottom grayscale image.
+pub fn decode(pixels: [u8], width: u64, height: u64) -> Option<Vec<u8>> {
+    if !valid(width, height) || pixels.len() != width * height { return .None }
+    scan(pixels, width, height)
+}
+
+/// Decode packed, opaque RGBA8888 pixels such as a browser ImageData frame.
+pub fn decode_rgba(pixels: [u8], width: u64, height: u64) -> Option<Vec<u8>> {
+    if !valid(width, height) || pixels.len() != width * height * 4 { return .None }
+    let gray = Vec.with_capacity<u8>(width * height)
+    for i in 0..width * height {
+        let r = pixels[i * 4].to_u32()
+        let g = pixels[i * 4 + 1].to_u32()
+        let b = pixels[i * 4 + 2].to_u32()
+        gray.push(((54 * r + 183 * g + 19 * b) >> 8).to_u8())
+    }
+    scan(gray, width, height)
+}
+
+// Boost contrast against eight neighbors. Reach farther for larger modules
+// so the samples cross their edges instead of sharpening just sensor noise.
+priv fn Image.sharpen(mut image: Image, src: [u8], radius: u64) {
+    let w = image.width
+    for y in 0..image.height {
+        for x in 0..w {
+            let i = y * w + x
+            if x < radius || y < radius || x >= w - radius || y >= image.height - radius {
+                image.pixels[i] = src[i]
+                continue
+            }
+            let a = i - w * radius
+            let b = i + w * radius
+            let top = src[a - radius].to_i32() + src[a].to_i32() + src[a + radius].to_i32()
+            let middle = src[i - radius].to_i32() + src[i + radius].to_i32()
+            let bottom = src[b - radius].to_i32() + src[b].to_i32() + src[b + radius].to_i32()
+            let value = src[i].to_i32()
+            let detail = value - (top + middle + bottom + 4) / 8
+            image.pixels[i] = std.num.clamp(value + detail * 3, 0, 255).to_u8()
+        }
+    }
+}
+
+priv fn Image.read(mut image: Image, mut pitch_hint: f64) -> Option<Vec<u8>> {
+    image.threshold()
+    if move image.locate(mut pitch_hint) is .Some(bytes) { return .Some(move bytes) }
+    for i in 0..image.pixels.len() { image.pixels[i] = image.pixels[i] ^ 1 }
+    image.locate(mut pitch_hint)
+}
+
+priv fn scan(pixels: [u8], width: u64, height: u64) -> Option<Vec<u8>> {
+    let image = Image { width, height, pixels: pixels.to_vec() }
+    let pitch_hint: f64 = 0.0
+    if move image.read(mut pitch_hint) is .Some(bytes) { return .Some(move bytes) }
+    // A soft focus can erase small modules but leave the three large finders intact.
+    if pitch_hint == 0.0 { return .None }
+    image.sharpen(pixels, if pitch_hint >= 4.0 { 3 } else { 2 })
+    image.read(mut pitch_hint)
+}

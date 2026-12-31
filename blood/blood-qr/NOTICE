@@ -1,0 +1,4 @@
+blood-qr uses jsQR (https://github.com/cozmo/jsQR, 8e6a036beafa7053dd44b1b76ac578d22b1b3311)
+by the jsQR contributors as a reference, under the Apache License, Version 2.0
+(see LICENSE-jsQR). This is a new Blood implementation. The QR block table
+in blocks.blood is a compact adaptation of src/decoder/version.ts.

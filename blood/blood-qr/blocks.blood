@@ -1,0 +1,69 @@
+namespace qr
+
+// Adapted from jsQR's version.ts (Apache-2.0, see NOTICE). For each version,
+// pairs of (block count, check bytes per block) in format-bit order M,L,H,Q.
+priv const BLOCKS: [u8; 320] = [
+     1, 10,   1,  7,   1, 17,   1, 13,
+     1, 16,   1, 10,   1, 28,   1, 22,
+     1, 26,   1, 15,   2, 22,   2, 18,
+     2, 18,   1, 20,   4, 16,   2, 26,
+     2, 24,   1, 26,   4, 22,   4, 18,
+     4, 16,   2, 18,   4, 28,   4, 24,
+     4, 18,   2, 20,   5, 26,   6, 18,
+     4, 22,   2, 24,   6, 26,   6, 22,
+     5, 22,   2, 30,   8, 24,   8, 20,
+     5, 26,   4, 18,   8, 28,   8, 24,
+     5, 30,   4, 20,  11, 24,   8, 28,
+     8, 22,   4, 24,  11, 28,  10, 26,
+     9, 22,   4, 26,  16, 22,  12, 24,
+     9, 24,   4, 30,  16, 24,  16, 20,
+    10, 24,   6, 22,  18, 24,  12, 30,
+    10, 28,   6, 24,  16, 30,  17, 24,
+    11, 28,   6, 28,  19, 28,  16, 28,
+    13, 26,   6, 30,  21, 28,  18, 28,
+    14, 26,   7, 28,  25, 26,  21, 26,
+    16, 26,   8, 28,  25, 28,  20, 30,
+    17, 26,   8, 28,  25, 30,  23, 28,
+    17, 28,   9, 28,  34, 24,  23, 30,
+    18, 28,   9, 30,  30, 30,  25, 30,
+    20, 28,  10, 30,  32, 30,  27, 30,
+    21, 28,  12, 26,  35, 30,  29, 30,
+    23, 28,  12, 28,  37, 30,  34, 28,
+    25, 28,  12, 30,  40, 30,  34, 30,
+    26, 28,  13, 30,  42, 30,  35, 30,
+    28, 28,  14, 30,  45, 30,  38, 30,
+    29, 28,  15, 30,  48, 30,  40, 30,
+    31, 28,  16, 30,  51, 30,  43, 30,
+    33, 28,  17, 30,  54, 30,  45, 30,
+    35, 28,  18, 30,  57, 30,  48, 30,
+    37, 28,  19, 30,  60, 30,  51, 30,
+    38, 28,  19, 30,  63, 30,  53, 30,
+    40, 28,  20, 30,  66, 30,  56, 30,
+    43, 28,  21, 30,  70, 30,  59, 30,
+    45, 28,  22, 30,  74, 30,  62, 30,
+    47, 28,  24, 30,  77, 30,  65, 30,
+    49, 28,  25, 30,  81, 30,  68, 30,
+]
+
+// QR interleaves data columns first (short blocks first), then parity columns.
+fn unpack(raw: [u8], version: u64, level: u64) -> Option<Vec<u8>> {
+    let offset = (version - 1) * 8 + level * 2
+    let count = BLOCKS[offset].to_u64()
+    let checks = BLOCKS[offset + 1].to_u64()
+    if raw.len() <= checks * count { return .None }
+    let size = raw.len() - checks * count
+    let common = size / count
+    let short = count - size % count
+    let field = Field.new()
+    let data: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..count {
+        let block: Vec<u8> = []
+        for j in 0..common { block.push(raw[j * count + i]) }
+        if i >= short { block.push(raw[common * count + i - short]) }
+        let n = block.len()
+        for j in 0..checks { block.push(raw[size + j * count + i]) }
+        if !field.repair(mut block, checks) { return .None }
+        for j in 0..n { data.push(block[j]) }
+    }
+    .Some(move data)
+}

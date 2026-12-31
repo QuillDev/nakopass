@@ -1,0 +1,187 @@
+namespace popup
+
+priv fn matches(text: str, query: str) -> bool { query.is_empty() || std.text.lower(text).contains(query) }
+
+priv fn Login.matches(l: Login, query: str) -> bool {
+    if matches(l.label, query) || matches(l.username ?? "", query) || matches(l.folder ?? "", query) { return true }
+    for uri in l.uris { if matches(uri, query) { return true } }
+    false
+}
+
+priv fn Login.site(l: Login) -> str {
+    let .Some(raw) = l.uris.get_cloned(0) else { return "" }
+    let site = if raw.starts_with("http://") { raw[7..].clone() } else { host(raw) }
+    site[0..site.find("/") ?? site.len()].clone()
+}
+
+priv fn Login.detail(l: Login) -> str {
+    let parts: Vec<str> = []
+    if l.username is .Some(name) { parts.push(name.clone()) }
+    let site = l.site()
+    if !site.is_empty() && site != l.label && (!l.here || parts.is_empty()) { parts.push(site.clone()) }
+    if l.has_totp { parts.push("OTP") }
+    std.text.join(parts, " · ")
+}
+
+priv fn Passkey.draw(p: Passkey, mut v: ui.View<Msg>, c: Colors, i: u64) {
+    let detail = if p.account is .Some(a) {
+        if p.here || p.label == p.rp_id { a.clone() } else { "$a · ${p.rp_id}" }
+    } else { p.rp_id.clone() }
+    v.row("key-$i", ui.Box { h: .Fixed(57.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        icon(KEY, c.muted).draw(mut v)
+        v.col("labels", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "name", p.label, words(c.ink, 14.0, 1))
+            line(mut v, "account", detail, words(c.muted, 12.0))
+        }
+        if p.here { c.button(mut v, "Sign in", .Normal, .Use(i)) }
+        c.tool(mut v, "Manage ${p.label} ($detail)", MORE, .DeleteKey(i))
+    }
+}
+
+fn State.list(s: State, mut v: ui.View<Msg>, c: Colors) {
+    let q = std.text.lower(s.search.value.trim())
+    v.row("toolbar", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
+        v.row("query", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
+            nako.ui.entry(mut v, "find", "Search vault", "Search vault", s.search, c.field(), { move change => Msg.Search(move change) }, .Fill, icon(SEARCH, c.muted, 16.0))
+            if !s.search.value.is_empty() { c.tool(mut v, "Clear search", CLOSE, .Clear, 28.0) }
+        }
+        c.tool(mut v, "Add login", PLUS, .Add, 40.0)
+        c.tool(mut v, "Settings", GEAR, .Settings, 40.0)
+    }
+    v.scroll("results", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        if !s.error.is_empty() { note(mut v, s.error, c.danger) } else if q.is_empty() { note(mut v, s.vault.message, c.muted) }
+        let empty = true
+        for here in [true, false] {
+            for i in 0..s.vault.keys.len() {
+                let p = s.vault.keys[i]
+                if p.here != here || !(matches(p.label, q) || matches(p.account ?? "", q) || matches(p.rp_id, q)) { continue }
+                empty = false
+                p.draw(mut v, c, i)
+            }
+            for i in 0..s.vault.logins.len() {
+                let l = s.vault.logins[i]
+                if l.here != here || !l.matches(q) { continue }
+                empty = false
+                let path = if l.has_password || !l.has_totp { LOCK } else { CLOCK }
+                v.row("login-$i", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { right: if here { 10.0 } else { 0.0 } } }) { mut v =>
+                    c.item(mut v, "open", path, .Open(i), l.label, l.detail(), if here { .None } else { .Next })
+                    if here { c.button(mut v, "Fill", .Normal, .Fill(i)) }
+                }
+            }
+        }
+        if empty { note(mut v, if q.is_empty() { "No saved logins or passkeys" } else { "No matching items" }, c.muted) }
+    }
+}
+
+fn State.settings(s: State, mut v: ui.View<Msg>, c: Colors) {
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.row("settings", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        c.tool(mut v, "Back", BACK, .Back, 40.0)
+        v.text("title", "Settings", v.style(words(c.ink, 17.0, 2)))
+    }
+    v.scroll("options", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        if !s.pending.is_empty() && s.pending != "copy" { note(mut v, "Connecting to portal…", c.muted); return }
+        note(mut v, s.error, c.danger)
+        c.item(mut v, "lock", LOCK, .Lock, "Lock vault", "", .None)
+        c.item(mut v, "refresh", REFRESH, .Refresh, "Refresh vault", "", .None)
+        c.item(mut v, "import", DOWNLOAD, .Import, "Import Bitwarden JSON")
+        c.item(mut v, "scan", SCAN, .Scan, "Import Google Authenticator")
+        v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(c.line) }) })
+        c.item(mut v, "portal", PLUG, .Change, "Change portal", host(s.vault.origin))
+    }
+    let room = ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center }
+    let look = ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..c.ghost() }
+    nako.ui.press(mut v, "version", "Copy nakopass version ${s.version}", room, look, true, Msg.CopyVersion) { mut v =>
+        logo(mut v, s.logo, 18.0)
+        line(mut v, "brand", "nakopass", words(c.ink, 14.0, 1))
+        note(mut v, "v${s.version}", c.muted)
+        icon(if s.copied.is_empty() || !s.pending.is_empty() { COPY } else { CHECK }, c.muted, 16.0).draw(mut v)
+    }
+}
+
+priv fn State.field(s: State, mut v: ui.View<Msg>, c: Colors, label: str, value: str, move copy_action: Msg, password: bool = false) {
+    v.row(label, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("value", ui.Box { gap: 2.0 }) { mut v =>
+            note(mut v, label, c.muted)
+            v.text("text", value, v.style(words(c.ink, 14.0, 1)))
+        }
+        if password { c.tool(mut v, if s.visible { "Hide password" } else { "Show password" }, if s.visible { HIDE } else { EYE }, .Eye) }
+        c.tool(mut v, "Copy ${std.text.lower(label)}", COPY, copy_action.clone())
+    }
+}
+
+fn State.detail(s: State, mut v: ui.View<Msg>, c: Colors, i: u64) {
+    let l = s.vault.logins[i]
+    v.scroll("detail-$i", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("login", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            c.tool(mut v, "Back", BACK, .Back)
+            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
+                v.text("name", l.label, v.style(words(c.ink, 14.0, 1)))
+                note(mut v, if l.uris.is_empty() { l.folder.clone() ?? "" } else { l.site() }, c.muted)
+            }
+        }
+        let .Some(one) = s.secret else { note(mut v, "Loading login…", c.muted); return }
+        if one.username is .Some(name) { s.field(mut v, c, "Username", name, .CopyUser) }
+        if one.password is .Some(pw) { s.field(mut v, c, "Password", if s.visible { pw } else { "••••••••••••" }, .CopyPassword, true) }
+        if one.has_totp || one.totp.is_some() {
+            v.row("otp", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.col("value", ui.Box { gap: 2.0 }) { mut v =>
+                    if one.totp is .Some(t) {
+                        let seconds = std.num.max(1, (t.remaining_ms + 999) / 1000)
+                        note(mut v, "One-time code · ${seconds}s", c.muted)
+                        let code = t.code
+                        let text = if code.len() == 6 && code.is_char_boundary(3) { "${code[..3]} ${code[3..]}" } else { code.clone() }
+                        line(mut v, "code", text, words(c.ink, 14.0, 1))
+                    } else {
+                        note(mut v, "One-time code", c.muted)
+                        line(mut v, "code", "Tap refresh", words(c.ink, 14.0, 1))
+                    }
+                }
+                c.tool(mut v, "Refresh OTP", REFRESH, .RefreshCode)
+                if one.totp.is_some() { c.tool(mut v, "Copy OTP", COPY, .CopyCode) }
+            }
+        }
+        if one.notes is .Some(notes) {
+            v.row("notes", ui.Box { align: .Center }) { mut v =>
+                line(mut v, "label", "Notes", words(c.muted, 13.0))
+                c.tool(mut v, "Copy notes", COPY, .CopyNotes)
+            }
+            note(mut v, notes, c.muted)
+        }
+        if s.pending.is_empty() { note(mut v, s.copied, c.muted) }
+    }
+    v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        c.button(mut v, "Back", .Plain, .Back)
+        c.button(mut v, "Delete", .Danger, .DeleteLogin(i))
+        c.button(mut v, "Edit", .Normal, .Edit(i), 32.0, s.secret.is_some())
+    }
+}
+
+priv fn State.input(s: State, mut v: ui.View<Msg>, c: Colors, key: str, label: str, hint: str, field: ui.TextField, at: Input) {
+    let secret = at is .Password | .Totp
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        note(mut v, label, c.muted)
+        v.row("box", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: if at is .Password { 6.0 } else { 0.0 } }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
+            nako.ui.entry(mut v, "entry", label, hint, field, c.field(), { move change => Msg.Type(at, move change) }, .Fill, nako.ui.Icon {}, secret && !s.visible, !s.pending.is_empty())
+            v.on_key(.Enter, ui.Mods {}, .Save)
+            if at is .Password { c.tool(mut v, if s.visible { "Hide password" } else { "Show password" }, if s.visible { HIDE } else { EYE }, .Eye, 28.0) }
+        }
+    }
+}
+
+fn State.edit_form(s: State, mut v: ui.View<Msg>, c: Colors) {
+    let has_totp = if s.page is .Edit(i) { s.vault.logins[i].has_totp } else { false }
+    let ready = s.pending.is_empty()
+    v.scroll("form", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        s.input(mut v, c, "name", "Name", "", s.form.label, .Label)
+        for i in 0..s.form.sites.len() { s.input(mut v, c, "site-$i", if i == 0 { "Website" } else { "Website ${i + 1}" }, "https://…", s.form.sites[i], .Site(i)) }
+        c.button(mut v, "Add website", .Plain, .AddSite, 32.0, ready)
+        s.input(mut v, c, "username", "Username", "", s.form.username, .Username)
+        s.input(mut v, c, "password", "Password", "", s.form.password, .Password)
+        s.input(mut v, c, "totp", "One-time code secret", if has_totp { "Leave blank to keep" } else { "" }, s.form.totp, .Totp)
+    }
+    v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        c.button(mut v, "Cancel", .Plain, .Back, 32.0, ready)
+        c.button(mut v, if ready { "Save" } else { "Saving…" }, .Primary, .Save, 32.0, ready)
+    }
+}

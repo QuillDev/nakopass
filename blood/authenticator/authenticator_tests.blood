@@ -1,0 +1,29 @@
+namespace authenticator
+
+test "only the original export can complete the set, with one copy of each time-based code" {
+    // Synthetic protobufs. The last page repeats Alice and includes a counter-based code.
+    let last = "otpauth-migration://offline?data=ChcKCGV4YW1wbGX6EgVndWVzdCACKAIwAQodCghleGFtcGxl+hILRGVtbzogYWxpY2UgAigCMAIQARgCIAEo/P//////////AQ=="
+    let other = "otpauth-migration://offline?data=ChcKCGV4YW1wbGX6EgVvdGhlciACKAIwAhABGAIo/f//////////AQ=="
+    let first = "otpauth-migration://offline?data=Ch0KCGV4YW1wbGX6EgtEZW1vOiBhbGljZSACKAIwAhABGAIo%2FP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2FAQ%3D%3D"
+    let batch = Batch {}
+    let .Some(progress) = batch.scan(last) else { assert false; return }
+    assert progress.next == 1
+    let .Some(mixed) = batch.scan(other) else { assert false; return }
+    assert mixed.conflict
+    assert batch.export_json().is_none()
+    let .Some(review) = batch.scan(first) else { assert false; return }
+    assert review.supported == 1 && review.accounts.len() == 2
+    assert review.accounts[0].name == "Demo" && review.accounts[0].username == "alice"
+    assert review.accounts[1].skip == "HOTP"
+    let .Some(json) = batch.export_json() else { assert false; return }
+    let doc = std.json.decode<Import>(json) ?? Import {}
+    assert doc.items.len() == 1
+    let login = doc.items[0].login
+    assert login.username == "alice"
+    assert login.totp == "otpauth://totp/account?secret=MV4GC3LQNRS7U&algorithm=SHA256&digits=8&period=30"
+}
+
+test "a truncated account cannot be imported as a partial export" {
+    let batch = Batch {}
+    assert batch.scan("otpauth-migration://offline?data=Ch0KCGV4YW1wbGX6EgtEZW1vOiBhbGljZSACKAIwAhABGAIKAf8=").is_none()
+}

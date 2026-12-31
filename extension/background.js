@@ -12,6 +12,7 @@ import {
   revealLogin,
   getLoginTotp,
   deleteLogin,
+  saveLogin,
   importBitwarden,
 } from "./portal.js";
 
@@ -709,6 +710,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const conn = await requireConnectedPortal();
       if (!conn.ok) return sendResponse(conn);
       sendResponse(await getLoginTotp(conn.portalUrl, clean));
+    })();
+    return true;
+  }
+
+  if (msg.type === "save_login") {
+    (async () => {
+      if (msg.id !== null && !LOGIN_ID_RE.test(msg.id)) return sendResponse({ ok: false, error: "Invalid login ID" });
+      const conn = await requireConnectedPortal();
+      if (!conn.ok) return sendResponse(conn);
+      const res = await saveLogin(conn.portalUrl, msg.id, msg.login);
+      if (res.ok) await chrome.storage.session.set({ lastResult: { ok: true, message: "Saved login", at: Date.now(), tabId: msg.tabId } });
+      sendResponse(res);
     })();
     return true;
   }

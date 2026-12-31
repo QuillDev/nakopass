@@ -20,7 +20,7 @@ fn State.draw(s: State, mut v: ui.View<Msg>, c: Colors) {
         }
         if asking && vault.prompt is .Some(p) { s.confirm(mut v, c, p); return }
         note(mut v, s.error, c.danger)
-        if !s.pending.is_empty() && !(s.page is .Detail(_)) {
+        if !s.pending.is_empty() && !(s.page is .Detail(_) | .Add | .Edit(_)) {
             note(mut v, "Connecting to portal…", c.muted)
         } else if vault.origin.is_empty() || s.page is .Connect {
             v.text("heading", "Connect to Nako Portal", v.style(words(c.ink, 14.0, 1)))
@@ -36,6 +36,8 @@ fn State.draw(s: State, mut v: ui.View<Msg>, c: Colors) {
             c.button(mut v, "Cancel", .Normal, .Cancel)
         } else if s.page is .Detail(i) {
             s.detail(mut v, c, i)
+        } else if s.page is .Add | .Edit(_) {
+            s.edit_form(mut v, c)
         } else if s.page is .DeleteKey(i) {
             let key = vault.keys[i]
             remove(mut v, c, key.label, key.account ?? "", .Some(key.rp_id.clone()))
@@ -104,7 +106,7 @@ priv fn State.confirm(s: State, mut v: ui.View<Msg>, c: Colors, p: Prompt) {
                         note(mut v, portal, c.muted)
                     }
                 }
-                v.row("password", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 10.0 }) }) { mut v =>
+                v.row("password", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
                     nako.ui.entry(mut v, "master", "Master password", "Enter your master password", s.password, c.field(), { move change => Msg.Password(move change) }, .Fill, nako.ui.Icon {}, !s.visible, !ready)
                     v.on_key(.Enter, ui.Mods {}, .Submit)
                     c.tool(mut v, "Toggle password visibility", if s.visible { HIDE } else { EYE }, .Eye, 28.0)

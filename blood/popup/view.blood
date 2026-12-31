@@ -62,6 +62,8 @@ priv fn remove(mut v: ui.View<Msg>, c: Colors, label: str, account: str, site: O
     }
 }
 
+fn master_id() -> ui.Id { ui.Id.root().child("root").child("prompt").child("master").child("password").child("master").child("typed") }
+
 priv fn State.confirm(s: State, mut v: ui.View<Msg>, c: Colors, p: Prompt) {
     let offer = p.sign_in || p.account.is_some()
     let choose = p.accounts.len() > 1 && !p.password

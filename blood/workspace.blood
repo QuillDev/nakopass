@@ -1,6 +1,6 @@
 Workspace {
     members: [
-        "popup", "blood-qr", "authenticator", "scanner",
+        "app", "popup", "blood-qr", "authenticator", "scanner",
         "nako-native/native", "nako-native/desktop", "nako-native/platform",
         "nako-native/linux-host", "nako-native/mac-host", "nako-native/window/host",
         "nako-native/ui/kit/*", "nako-native/ui/ui",

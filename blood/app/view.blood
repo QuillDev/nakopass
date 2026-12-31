@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 fn host(origin: str) -> str { if origin.starts_with("https://") { origin[8..].clone() } else { origin.clone() } }
 

@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 priv fn matches(text: str, query: str) -> bool { query.is_empty() || std.text.lower(text).contains(query) }
 

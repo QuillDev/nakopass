@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 @derive(std.Json)
 struct Account { name: str, label: str, detail: Option<str> }
@@ -31,7 +31,15 @@ struct Vault {
 }
 
 @derive(std.Json)
-struct Reply { kind: str, vault: Option<Vault>, secret: Option<Secret>, id: Option<str>, totp: Option<Code>, error: Option<str> }
+struct Reply {
+    kind: str, vault: Option<Vault> = .None, secret: Option<Secret> = .None, id: Option<str> = .None, totp: Option<Code> = .None, error: Option<str> = .None
+    /// The first message says which version runs and brings its icon, in Base64.
+    version: str = "", icon: str = ""
+}
+
+/// What the app asks its platform to do.
+@derive(std.Json)
+struct Ask { action: str, value: str, selected: str }
 
 /// What the login form sends. An empty OTP secret keeps the saved one.
 @derive(std.Json)
@@ -139,24 +147,22 @@ fn State.finish(mut s: State, move reply: Reply) {
     s.error = reply.error ?? "Unexpected portal response"
 }
 
-@derive(abi.C)
-shareable extern service Chrome {
-    fn send(action: [u8], value: [u8], selected: [u8]) = "popup_send";
-}
+/// The platform the app runs on. Messages are JSON both ways: an Ask out, a Reply back.
+pub service Host { fn post(bytes: [u8]); }
 
-fn State.ask(mut s: State, action: str, value: str = "", selected: str = "") needs { Chrome } {
+fn State.ask(mut s: State, action: str, value: str = "", selected: str = "") needs { Host } {
     s.pending = action.clone()
     s.error = ""
     s.copied = ""
-    Chrome.send(action, value, selected)
+    Host.post(std.bytes.of_str(std.json.encode(Ask { action: action.clone(), value: value.clone(), selected: selected.clone() })))
 }
 
-fn State.clipboard(mut s: State, text: str, label: str) needs { Chrome } {
+fn State.clipboard(mut s: State, text: str, label: str) needs { Host } {
     s.ask("copy", text)
     s.copied = "Copied $label"
 }
 
-fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
+fn State.on(mut s: State, move msg: Msg) needs { Host } {
     if msg is .Close { s.ask("close"); return }
     if !s.pending.is_empty() { return }
     match msg {

@@ -774,7 +774,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const { portalUrl } = await readLocal();
       if (portalUrl && normalized.origin !== portalUrl) await lock(portalUrl);
-      await chrome.storage.local.set({ portalUrl: normalized.origin, lastResult: null });
+      await chrome.storage.local.set({ portalUrl: normalized.origin });
       const portal = await checkPortal(normalized.origin);
       sendResponse({ ok: true, portalUrl: normalized.origin, portal });
     })();

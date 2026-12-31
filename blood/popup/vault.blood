@@ -8,7 +8,7 @@ priv fn Login.matches(l: Login, query: str) -> bool {
     false
 }
 
-priv fn Login.site(l: Login) -> str {
+fn Login.site(l: Login) -> str {
     let .Some(raw) = l.uris.get_cloned(0) else { return "" }
     let site = if raw.starts_with("http://") { raw[7..].clone() } else { host(raw) }
     site[0..site.find("/") ?? site.len()].clone()
@@ -41,10 +41,9 @@ priv fn Passkey.draw(p: Passkey, mut v: ui.View<Msg>, c: Colors, i: u64) {
 fn State.list(s: State, mut v: ui.View<Msg>, c: Colors) {
     let q = std.text.lower(s.search.value.trim())
     v.row("toolbar", ui.Box { h: .Fixed(40.0), gap: 8.0, align: .Center }) { mut v =>
-        v.row("query", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { right: 6.0 }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
-            nako.ui.entry(mut v, "find", "Search vault", "Search vault", s.search, c.field(), { move change => Msg.Search(move change) }, .Fill, icon(SEARCH, c.muted, 16.0))
+        c.entry(mut v, "query", "Search vault", "Search vault", s.search, { move change => Msg.Search(move change) }, { mut v =>
             if !s.search.value.is_empty() { c.tool(mut v, "Clear search", CLOSE, .Clear, 28.0) }
-        }
+        }, icon(SEARCH, c.muted, 16.0))
         c.tool(mut v, "Add login", PLUS, .Add, 40.0)
         c.tool(mut v, "Settings", GEAR, .Settings, 40.0)
     }
@@ -74,11 +73,7 @@ fn State.list(s: State, mut v: ui.View<Msg>, c: Colors) {
 }
 
 fn State.settings(s: State, mut v: ui.View<Msg>, c: Colors) {
-    v.key(.Escape, ui.Mods {}, .Back)
-    v.row("settings", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        c.tool(mut v, "Back", BACK, .Back, 40.0)
-        v.text("title", "Settings", v.style(words(c.ink, 17.0, 2)))
-    }
+    c.heading(mut v, "Settings")
     v.scroll("options", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
         if !s.pending.is_empty() && s.pending != "copy" { note(mut v, "Connecting to portal…", c.muted); return }
         note(mut v, s.error, c.danger)
@@ -99,73 +94,41 @@ fn State.settings(s: State, mut v: ui.View<Msg>, c: Colors) {
     }
 }
 
-priv fn State.field(s: State, mut v: ui.View<Msg>, c: Colors, label: str, value: str, move copy_action: Msg, password: bool = false) {
-    v.row(label, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.col("value", ui.Box { gap: 2.0 }) { mut v =>
-            note(mut v, label, c.muted)
-            v.text("text", value, v.style(words(c.ink, 14.0, 1)))
-        }
-        if password { c.tool(mut v, if s.visible { "Hide password" } else { "Show password" }, if s.visible { HIDE } else { EYE }, .Eye) }
-        c.tool(mut v, "Copy ${std.text.lower(label)}", COPY, copy_action.clone())
-    }
-}
-
 fn State.detail(s: State, mut v: ui.View<Msg>, c: Colors, i: u64) {
-    let l = s.vault.logins[i]
     v.scroll("detail-$i", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        v.row("login", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            c.tool(mut v, "Back", BACK, .Back)
-            v.col("meta", ui.Box { gap: 2.0 }) { mut v =>
-                v.text("name", l.label, v.style(words(c.ink, 14.0, 1)))
-                note(mut v, if l.uris.is_empty() { l.folder.clone() ?? "" } else { l.site() }, c.muted)
-            }
-        }
         let .Some(one) = s.secret else { note(mut v, "Loading login…", c.muted); return }
-        if one.username is .Some(name) { s.field(mut v, c, "Username", name, .CopyUser) }
-        if one.password is .Some(pw) { s.field(mut v, c, "Password", if s.visible { pw } else { "••••••••••••" }, .CopyPassword, true) }
-        if one.has_totp || one.totp.is_some() {
-            v.row("otp", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.col("value", ui.Box { gap: 2.0 }) { mut v =>
-                    note(mut v, "One-time code", c.muted)
-                    if one.totp is .Some(t) {
-                        let code = t.code
-                        let text = if code.len() == 6 && code.is_char_boundary(3) { "${code[..3]} ${code[3..]}" } else { code.clone() }
-                        line(mut v, "code", text, words(c.ink, 14.0, 1))
-                    } else {
-                        line(mut v, "code", "Tap refresh", words(c.ink, 14.0, 1))
-                    }
-                }
-                if one.totp is .Some(t) {
-                    c.countdown(mut v, t)
-                    c.tool(mut v, "Copy OTP", COPY, .CopyCode)
-                } else { c.tool(mut v, "Refresh OTP", REFRESH, .RefreshCode) }
+        if one.username is .Some(name) { c.value(mut v, "Username", name) { mut v => c.tool(mut v, "Copy username", COPY, .CopyUser) } }
+        if one.password is .Some(pw) {
+            c.value(mut v, "Password", if s.visible { pw } else { "••••••••••••" }) { mut v =>
+                c.eye(mut v, s.visible)
+                c.tool(mut v, "Copy password", COPY, .CopyPassword)
             }
         }
-        if one.notes is .Some(notes) {
-            v.row("notes", ui.Box { align: .Center }) { mut v =>
-                line(mut v, "label", "Notes", words(c.muted, 13.0))
-                c.tool(mut v, "Copy notes", COPY, .CopyNotes)
+        if one.totp is .Some(t) {
+            let code = t.code
+            c.value(mut v, "One-time code", if code.len() == 6 && code.is_char_boundary(3) { "${code[..3]} ${code[3..]}" } else { code.clone() }) { mut v =>
+                c.countdown(mut v, t)
+                c.tool(mut v, "Copy one-time code", COPY, .CopyCode)
             }
-            note(mut v, notes, c.muted)
+        } else if one.has_totp {
+            c.value(mut v, "One-time code", "Tap refresh") { mut v => c.tool(mut v, "Refresh one-time code", REFRESH, .RefreshCode) }
         }
+        if one.notes is .Some(notes) { c.value(mut v, "Notes", notes) { mut v => c.tool(mut v, "Copy notes", COPY, .CopyNotes) } }
         if s.pending.is_empty() { note(mut v, s.copied, c.muted) }
     }
     v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-        c.button(mut v, "Back", .Plain, .Back)
         c.button(mut v, "Delete", .Danger, .DeleteLogin(i))
         c.button(mut v, "Edit", .Normal, .Edit(i), 32.0, s.secret.is_some())
     }
 }
 
 priv fn State.input(s: State, mut v: ui.View<Msg>, c: Colors, key: str, label: str, hint: str, field: ui.TextField, at: Input) {
-    let secret = at is .Password | .Totp
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         note(mut v, label, c.muted)
-        v.row("box", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets { right: if at is .Password { 6.0 } else { 0.0 } }, style: v.style(ui.Style { bg: .Some(c.fill), radius: 20.0 }) }) { mut v =>
-            nako.ui.entry(mut v, "entry", label, hint, field, c.field(), { move change => Msg.Type(at, move change) }, .Fill, nako.ui.Icon {}, secret && !s.visible, !s.pending.is_empty())
+        c.entry(mut v, "box", label, hint, field, { move change => Msg.Type(at, move change) }, { mut v =>
             v.on_key(.Enter, ui.Mods {}, .Save)
-            if at is .Password { c.tool(mut v, if s.visible { "Hide password" } else { "Show password" }, if s.visible { HIDE } else { EYE }, .Eye, 28.0) }
-        }
+            if at is .Password { c.eye(mut v, s.visible, 28.0) }
+        }, nako.ui.Icon {}, at is .Password | .Totp && !s.visible, !s.pending.is_empty())
     }
 }
 
@@ -175,7 +138,7 @@ fn State.edit_form(s: State, mut v: ui.View<Msg>, c: Colors) {
     v.scroll("form", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         s.input(mut v, c, "name", "Name", "", s.form.label, .Label)
         for i in 0..s.form.sites.len() { s.input(mut v, c, "site-$i", if i == 0 { "Website" } else { "Website ${i + 1}" }, "https://…", s.form.sites[i], .Site(i)) }
-        c.button(mut v, "Add website", .Plain, .AddSite, 32.0, ready)
+        c.button(mut v, "Add website", .Normal, .AddSite, 32.0, ready)
         s.input(mut v, c, "username", "Username", "", s.form.username, .Username)
         s.input(mut v, c, "password", "Password", "", s.form.password, .Password)
         s.input(mut v, c, "totp", "One-time code secret", if has_totp { "Leave blank to keep" } else { "" }, s.form.totp, .Totp)

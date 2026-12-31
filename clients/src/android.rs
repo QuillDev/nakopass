@@ -342,6 +342,7 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
                 totp: secret.totp.map(|t| TotpCode {
                     code: t.code,
                     remaining_ms: t.remaining_ms,
+                    period_ms: t.period_ms,
                 }),
             },
         });
@@ -353,6 +354,7 @@ async fn run(action: Action) -> Result<Reply, &'static str> {
             totp: TotpCode {
                 code: totp.code,
                 remaining_ms: totp.remaining_ms,
+                period_ms: totp.period_ms,
             },
         });
     }

@@ -218,13 +218,13 @@ async function start() {
     host.wake();
   }
   // Keeps an open login's one-time code current.
-  function countDown(login, { code, remaining_ms }) {
+  function countDown(login, { code, remaining_ms, period_ms }) {
     const ends = performance.now() + remaining_ms;
     clearInterval(ticking);
     const timer = ticking = setInterval(async () => {
       if (signal.aborted) return clearInterval(timer);
       const left = ends - performance.now();
-      if (left > 0) return show(JSON.stringify({ kind: "tick", id: login, totp: { code, remaining_ms: Math.ceil(left) } }));
+      if (left > 0) return show(JSON.stringify({ kind: "tick", id: login, totp: { code, period_ms, remaining_ms: Math.ceil(left) } }));
       clearInterval(timer);
       const next = await send({ type: "totp_login", id: login }).catch(() => null);
       if (ticking !== timer || signal.aborted) return;

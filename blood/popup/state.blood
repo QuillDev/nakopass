@@ -19,7 +19,7 @@ struct Login {
 }
 
 @derive(std.Json)
-struct Code { code: str, remaining_ms: i64 }
+struct Code { code: str, remaining_ms: i64, period_ms: i64 = 30000 }
 
 @derive(std.Json)
 struct Secret { id: str, username: Option<str>, password: Option<str>, notes: Option<str>, has_totp: bool = false, totp: Option<Code> }

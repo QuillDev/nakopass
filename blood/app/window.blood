@@ -2,8 +2,10 @@ namespace pass
 
 pub struct Window {
     runner: ui.app.Runner<ui.app.Main, Msg>, state: State, icon: Vec<u8>
-    dark: bool = false, asked: bool = false, width: f32 = 0.0, height: f32 = 0.0
+    dark: bool = false, asked: bool = false, width: f32 = 0.0, height: f32 = 0.0, fonts: str = "", back: bool = false
 }
+
+pub fn Window.is_dark(w: Window) -> bool { w.dark }
 
 pub fn Window.open() -> Window needs { ui.WindowHost } { Window { runner: ui.app.Runner.open<ui.app.Main, Msg>(), state: State { version: "" }, icon: [] } }
 
@@ -13,7 +15,10 @@ pub fn Window.receive(mut w: Window, data: [u8]) {
     if reply.kind == "hello" {
         w.state.version = reply.version.clone()
         w.icon = std.enc.base64_decode_vec(reply.icon, .Standard) ?? []
-    } else { w.state.finish(move reply) }
+        w.state.phone = !reply.fonts.is_empty()
+        w.fonts = reply.fonts.clone()
+        w.dark = reply.dark
+    } else if reply.kind == "theme" { w.dark = reply.dark } else if reply.kind == "update" { w.state.update = reply.update.clone() } else if reply.kind == "back" { w.back = true } else { w.state.finish(move reply) }
     w.runner.invalidate_all()
 }
 
@@ -24,6 +29,16 @@ pub fn Window.turn(mut w: Window, width: f32, height: f32, dark: bool) -> bool n
         w.height = height
         w.dark = dark
         w.runner.invalidate_all()
+    }
+    if !w.fonts.is_empty() {
+        for (face, name) in [(0u8, "Regular"), (1u8, "Medium"), (2u8, "SemiBold")] { w.runner.font(face, "${w.fonts}/Inter-$name.ttf") }
+        w.fonts = ""
+    }
+    if w.back {
+        w.back = false
+        // Nothing is left to go back to, so the phone's own Back leaves the app.
+        if w.state.page is .List || w.state.vault.prompt is .Some(_) { w.state.ask("leave"); w.state.pending = "" }
+        else { w.state.on(.Back); w.runner.invalidate_all() }
     }
     let palette = colors(w.dark)
     let asks = w.state.wants_master()

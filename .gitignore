@@ -9,3 +9,4 @@ clients/target/
 extension/rune/
 extension/blood/
 *.jks
+blood/phone/build/

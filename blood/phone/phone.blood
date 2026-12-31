@@ -1,0 +1,34 @@
+namespace phone
+
+layer Activity: pass.Host needs { std.Unsafe, android_view.Bridge } {
+    fn post(bytes: [u8]) { let _ = android_view.send(bytes) }
+}
+
+/// Each new activity says hello, and that is when to look for an update.
+@derive(std.Json)
+priv struct Hello { kind: str, version: str = "", cache: str = "" }
+
+fn start() needs { std.Unsafe, android_view.Bridge, nako.native.Window, pass.Host, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    let checks: std.sync.Channel<Hello> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move checks)
+    let staged: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move staged)
+    scope {
+        let updater = fork { answer_updates(checks, staged) }
+        show(checks, staged)
+        checks.close()
+        updater.join_ok()
+    }
+}
+
+priv fn show(checks: std.sync.Channel<Hello>, staged: std.sync.Channel<str>) needs { std.Unsafe, android_view.Bridge, nako.native.Window, pass.Host } {
+    let w = pass.Window.open()
+    loop {
+        while android_view.receive() is .Some(bytes) {
+            if (try std.json.decode<Hello>(std.text.from_utf8_lossy(bytes))).ok() is .Some(hello) && hello.kind == "hello" { let _ = checks.send(hello.clone()) }
+            w.receive(bytes)
+        }
+        while staged.try_recv() is .Ok(version) { w.receive(std.bytes.of_str("{\"kind\":\"update\",\"update\":\"$version\"}")) }
+        if !w.turn(390.0, 780.0, w.is_dark()) { return }
+    }
+}

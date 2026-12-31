@@ -79,10 +79,13 @@ fn State.settings(s: State, mut v: ui.View<Msg>, c: Colors) {
         note(mut v, s.error, c.danger)
         c.item(mut v, "lock", LOCK, .Lock, "Lock vault", "", .None)
         c.item(mut v, "refresh", REFRESH, .Refresh, "Refresh vault", "", .None)
-        c.item(mut v, "import", DOWNLOAD, .Import, "Import Bitwarden JSON")
-        c.item(mut v, "scan", SCAN, .Scan, "Import Google Authenticator")
+        if s.phone { c.item(mut v, "setup", KEY, .Setup, "Set up autofill") } else {
+            c.item(mut v, "import", DOWNLOAD, .Import, "Import Bitwarden JSON")
+            c.item(mut v, "scan", SCAN, .Scan, "Import Google Authenticator")
+        }
         v.rect("divider", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(c.line) }) })
         c.item(mut v, "portal", PLUG, .Change, "Change portal", host(s.vault.origin))
+        if !s.update.is_empty() { c.item(mut v, "update", DOWNLOAD, .Install, "Install update", s.update) }
     }
     let room = ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center }
     let look = ui.Style { pad: ui.Insets.xy(10.0, 0.0), ..c.ghost() }

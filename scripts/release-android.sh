@@ -16,7 +16,7 @@
 #   ANDROID_HOME   default: ~/.local/share/android-toolchain/sdk
 set -euo pipefail
 
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH"
 
 GH_REPO="${GH_REPO:-QuillDev/nakopass}"
 RELEASE_TAG="${RELEASE_TAG:-android-latest}"
@@ -72,8 +72,7 @@ NOTES="${NOTES:-${SUBJECT} (${SHORT_SHA})}"
 if [[ -n "$EXPLICIT_VERSION" ]]; then
   VERSION="$EXPLICIT_VERSION"
 else
-  BASE_VER=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+).*"/\1/p' clients/Cargo.toml | head -n1)
-  BASE_VER="${BASE_VER:-0.3.0}"
+  BASE_VER=$(cat android/VERSION)
   VERSION="${BASE_VER}-canary.$(date -u +%Y%m%d%H%M%S).${SHORT_SHA}"
 fi
 
@@ -126,7 +125,7 @@ fi
 
 echo "Signing APK with minisign..."
 "${sign_cmd[@]}"
-minisign -Vm "$apk_path" -p "$ROOT/clients/pubkey.txt" -x "$work/apk.minisig" >/dev/null
+minisign -Vm "$apk_path" -p "$ROOT/android/pubkey.txt" -x "$work/apk.minisig" >/dev/null
 
 sig_b64=$(base64 -w0 "$work/apk.minisig")
 sha=$(sha256sum "$apk_path" | cut -d' ' -f1)

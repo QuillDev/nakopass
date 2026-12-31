@@ -17,7 +17,7 @@ An agent-first password and passkey manager built for the [Nako](https://github.
 
 ## How it works
 
-The Chrome popup uses Blood (`blood/popup/`) compiled to WebAssembly. Android uses Rune (`clients/`). Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. Chrome can fill matching HTTPS logins. Chrome can add and edit logins. No password generation or OS passkey provider is enabled yet.
+Chrome and Android run the same Blood app (`blood/app/`) on [Nako Native](https://github.com/QuillDev/nako-native). `blood/popup/` puts it in the extension and `blood/phone/` in the Android activity, which is in `android/`. Both handle **passkeys, passwords, and TOTP codes** synced through Nako Portal, including unencrypted Bitwarden JSON import from the Chrome extension. Android can fill linked native apps. Chrome can fill matching HTTPS logins. Both can add and edit logins. No password generation or OS passkey provider is enabled yet.
 
 Search the whole vault by label, account, folder or domain. Tap a login to open it. The gear opens **Settings** to lock or refresh the vault, change the portal, or copy the full installed version from the bottom row.
 
@@ -45,17 +45,17 @@ Chrome sends the master password only to the configured Portal, never to the req
 
 ## Android
 
-Run `bun run package:android` (default `arm64-v8a`, or pass `x86_64` for an emulator) with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script compiles `clients/` for Android, verifies `JNI_OnLoad`, and writes a locally signed preview APK to `dist/nakopass-<abi>.apk`.
+Run `bun run package:android` with `ANDROID_HOME`, the Android NDK, `kotlinc`, and JDK `keytool` available. The script builds `blood/phone/` for arm64 and writes a locally signed preview APK to `dist/nakopass-arm64-v8a.apk`. The app needs Android 10 or later.
 
-To build a release-signed APK and publish an auto-update to GitHub Releases (`android-latest`), run `scripts/release-android.sh` (pass `--dry-run` to build and verify signing locally). It pulls the dedicated Android keystore (`NAKOPASS_ANDROID_KEYSTORE`, `NAKOPASS_ANDROID_KEYSTORE_PASSWORD`) and minisign updater key (`NAKOPASS_UPDATER_KEY`, `NAKOPASS_UPDATER_KEY_PASSWORD`) from the Nako vault, verifies the minisign signature against `clients/pubkey.txt`, uploads the versioned APK, and atomically updates `latest.json`.
+To build a release-signed APK and publish an auto-update to GitHub Releases (`android-latest`), run `scripts/release-android.sh` (pass `--dry-run` to build and verify signing locally). It pulls the dedicated Android keystore (`NAKOPASS_ANDROID_KEYSTORE`, `NAKOPASS_ANDROID_KEYSTORE_PASSWORD`) and minisign updater key (`NAKOPASS_UPDATER_KEY`, `NAKOPASS_UPDATER_KEY_PASSWORD`) from the Nako vault, verifies the minisign signature against `android/pubkey.txt`, uploads the versioned APK, and atomically updates `latest.json`.
 
-Check your trusted HTTPS Portal under **Advanced**, choose **Continue**, and enter the same master password. Select nakopass in Android settings, return to the app, and select **Demo login** to test with sample data. Skip setup or reopen **Settings → Set up autofill** at any time.
+Enter your trusted HTTPS Portal address, choose **Connect**, and enter the same master password. Select nakopass in Android settings, return to the app, and select **Demo login** to test with sample data. Skip setup or reopen **Settings → Set up autofill** at any time.
 
 Android autofill only offers logins with a saved `androidapp://` URI naming that exact app package. A website URL alone never matches a native app. Check the package before trusting it on first use. That choice pins its signing identity on this device. Select a matching login to fill; web forms, unlinked apps and ambiguous fields are not supported. The service does not save entered passwords.
 
 On Android 11 or later with a fingerprint enrolled, the master password is needed once. The app keeps its unlock sealed by an Android Keystore key that only a fingerprint can use, and asks for one each time it opens or fills. Locking, a new master password or a newly added fingerprint ends it. This needs a Portal that supports kept unlocks. Without a fingerprint the app keeps a 15-minute session in Android Keystore.
 
-The Android app disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Install update** action in Settings that hands the verified APK to Android's installer), and lets you browse, search, open logins (copy username, copy/reveal password, copy live OTP), refresh, and delete items.
+The Android app disables backup and screen capture (`FLAG_SECURE`), checks `android-latest/latest.json` for signed APK updates (showing an **Install update** action in Settings that hands the verified APK to Android's installer), and lets you browse, search, open, add, edit and delete logins, copy live one-time codes, and refresh.
 
 ## Development
 
@@ -69,9 +69,9 @@ git submodule update --init --recursive
 bun run package:chrome
 ```
 
-This writes the unpacked client to `extension/` and a Chrome-only ZIP to `dist/`. No Rust toolchain or Portal checkout is needed for Chrome. Use `bun run dev:chrome` for a faster development build.
+This writes the unpacked client to `extension/` and a Chrome-only ZIP to `dist/`. Use `bun run dev:chrome` for a faster development build.
 
-For Android, install Rust with the Android target and the tools listed above. Use `bun run dev:android` (optionally `x86_64`) for a preview without release signing credentials. `bun run dev:all` and `bun run package:all` build both clients.
+For Android, install Blood 0.0.27 and the tools listed above. `bun run package:all` builds both clients.
 
 ## Password vault library
 

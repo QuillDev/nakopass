@@ -100,6 +100,10 @@ export function getLoginTotp(url, id) {
   return vault(url, `vault-logins/${encodeURIComponent(id)}/totp`, {});
 }
 
+export function saveLogin(url, id, login) {
+  return vault(url, id ? `vault-logins/${encodeURIComponent(id)}/edit` : "vault-logins", login);
+}
+
 export function deleteLogin(url, id) {
   return vault(url, `vault-logins/${encodeURIComponent(id)}/remove`, {});
 }

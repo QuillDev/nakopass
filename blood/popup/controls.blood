@@ -13,6 +13,7 @@ const HIDE: str = "M2 2l20 20M9 5a11 11 0 0 1 13 7l-3 4M6 6l-4 6a11 11 0 0 0 14 
 const COPY: str = "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"
 const CHECK: str = "M20 6 9 17l-5-5"
 const MORE: str = "M4 12h.4M12 12h.4M20 12h.4"
+const PLUS: str = "M12 5v14M5 12h14"
 const SEARCH: str = "m21 21-4.34-4.34M19 11a8 8 0 1 1-16 0a8 8 0 0 1 16 0"
 const GEAR: str = "M10 2h4l.7 2.5 2.4 1.4 2.5-.6 2 3.5-1.8 1.9v2.6l1.8 1.9-2 3.5-2.5-.6-2.4 1.4L14 22h-4l-.7-2.5-2.4-1.4-2.5.6-2-3.5 1.8-1.9v-2.6L2.4 8.8l2-3.5 2.5.6 2.4-1.4ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
 const DOWNLOAD: str = "M12 17V3m-6 8 6 6 6-6M4 21h16"
@@ -62,7 +63,7 @@ fn Colors.button(c: Colors, mut v: ui.View<Msg>, label: str, kind: Kind, move ms
 }
 
 fn Colors.field(c: Colors, framed: bool = false) -> nako.ui.EntryLook {
-    let look = ui.Style { bg: .Some(c.fill), pad: ui.Insets.xy(12.0, 0.0), radius: 10.0, border: .Some(c.line), border_w: if framed { 1.0 } else { 0.0 }, ..words(c.ink, 14.0) }
+    let look = ui.Style { bg: .Some(c.fill), pad: ui.Insets.xy(14.0, 0.0), radius: 20.0, border: .Some(c.line), border_w: if framed { 1.0 } else { 0.0 }, ..words(c.ink, 14.0) }
     nako.ui.EntryLook { h: 40.0, look, hint: .Some(c.muted) }
 }
 

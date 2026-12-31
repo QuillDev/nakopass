@@ -164,6 +164,12 @@ async function command(action, value, selected) {
     case "use": await send({ type: "arm_tab", passkeyName: value }); break;
     case "cancel": await send({ type: "disarm_tab" }); break;
     case "remove": await send({ type: "remove_passkey", name: value }); break;
+    case "save_login": {
+      const { totp_secret, ...login } = JSON.parse(value);
+      if (totp_secret.trim()) login.totp_secret = totp_secret;
+      await send({ type: "save_login", id: selected || null, login });
+      break;
+    }
     case "remove_login": await send({ type: "remove_login", id: value }); break;
     default: throw new Error("Unknown action");
   }

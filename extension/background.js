@@ -15,22 +15,11 @@ import {
   saveLogin,
   importBitwarden,
 } from "./portal.js";
+import { loginOrigin, matchingLogins } from "./matching.js";
 
 void chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
 
 const LOGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-
-function loginOrigin(raw) {
-  if (typeof raw !== "string" || !/^https:\/\/[^/\\]/i.test(raw)) return null;
-  const url = URL.parse(raw);
-  return url?.protocol === "https:" && !url.username && !url.password ? url.origin : null;
-}
-
-function matchingLogins(logins, origin) {
-  if (!origin) return [];
-  return logins.filter((login) => Array.isArray(login.uris) &&
-    login.uris.some((uri) => loginOrigin(uri) === origin));
-}
 
 // A reply travels back to the requesting document, never to a tab that might have navigated.
 async function autofill(msg, sender) {

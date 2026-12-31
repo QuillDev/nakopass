@@ -40,7 +40,7 @@ import java.util.concurrent.Executors
 
 internal fun Context.acceptsSigner(pkg: String, signer: String): Boolean {
     val known = getSharedPreferences("trusted-apps", Context.MODE_PRIVATE).getString(pkg, null)
-    return known == null || known == signer
+    return trustsSigner(known, signer)
 }
 
 @Suppress("DEPRECATION")

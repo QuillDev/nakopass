@@ -105,6 +105,13 @@ fn LoginForm.saved(f: LoginForm) -> LoginSave {
 }
 
 fn State.finish(mut s: State, move reply: Reply) {
+    // The code counts down on its own, whatever else is under way.
+    if reply.kind == "tick" {
+        if s.page is .Detail(_) && move std.mem.replace(mut s.secret, .None) is .Some(one) {
+            s.secret = .Some(if reply.id == .Some(one.id.clone()) { Secret { totp: move reply.totp, ..one } } else { one })
+        }
+        return
+    }
     s.pending = ""
     if reply.kind == "vault" && move reply.vault is .Some(vault) {
         if !vault.connected || vault.origin != s.vault.origin { s.search.set("") }

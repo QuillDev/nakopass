@@ -7,14 +7,11 @@ archive="$PWD/dist/nakopass-$version.zip"
 export BLOOD=${BLOOD:-$HOME/.blood/toolchains/v0.0.27/blood}
 cd blood
 out=../extension/blood
-rm -rf "$out"
-mkdir -p "$out"
-opts=()
+opts=(--frozen)
 if [[ ${NAKOPASS_DEV:-0} == 1 ]]; then opts+=(--opt 1); fi
-"$BLOOD" --frozen build popup "${opts[@]}" --target wasm32-unknown-unknown --emit cdylib -o "$out/app.wasm"
-"$BLOOD" --frozen build scanner "${opts[@]}" --target wasm32-unknown-unknown --emit cdylib -o "$out/scanner.wasm"
+nako-native/scripts/build-extension.sh popup ../extension "${opts[@]}"
+"$BLOOD" build scanner "${opts[@]}" --target wasm32-unknown-unknown --emit cdylib -o "$out/scanner.wasm"
 cp blood-qr/{NOTICE,LICENSE-jsQR} "$out/"
-nako-native/scripts/copy-web-host.sh "$out"
 
 cd ../extension
 rm -f "$archive"

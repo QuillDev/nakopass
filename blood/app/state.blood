@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 @derive(std.Json)
 struct Account { name: str, label: str, detail: Option<str> }
@@ -7,6 +7,8 @@ struct Account { name: str, label: str, detail: Option<str> }
 struct Prompt {
     host: str, password: bool, account: Option<str>, accounts: Vec<Account> = []
     @std.Json(rename: "signIn") sign_in: bool = false
+    /// A fingerprint can open the vault.
+    kept: bool = false
 }
 
 @derive(std.Json)
@@ -31,7 +33,17 @@ struct Vault {
 }
 
 @derive(std.Json)
-struct Reply { kind: str, vault: Option<Vault>, secret: Option<Secret>, id: Option<str>, totp: Option<Code>, error: Option<str> }
+struct Reply {
+    kind: str, vault: Option<Vault> = .None, secret: Option<Secret> = .None, id: Option<str> = .None, totp: Option<Code> = .None, error: Option<str> = .None
+    /// The first message says which version runs and brings its icon, in Base64.
+    version: str = "", icon: str = ""
+    /// Set on a phone: the folder with its fonts, its theme, and an update that is ready to install.
+    fonts: str = "", dark: bool = false, update: str = ""
+}
+
+/// What the app asks its platform to do.
+@derive(std.Json)
+struct Ask { action: str, value: str, selected: str }
 
 /// What the login form sends. An empty OTP secret keeps the saved one.
 @derive(std.Json)
@@ -50,7 +62,7 @@ enum Page { List, Add, Edit(u64), Settings, Connect, Detail(u64), DeleteLogin(u6
 enum Msg {
     Search(ui.FieldChange), Clear, Origin(ui.FieldChange), Password(ui.FieldChange), Eye, Submit, Choose(u64)
     Settings, Change, Connect, Back, Open(u64), DeleteLogin(u64), DeleteKey(u64), Delete
-    Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, Scan, RefreshCode
+    Use(u64), Fill(u64), Cancel, Browser, Close, Refresh, Lock, Import, Scan, Setup, Install, RefreshCode
     FocusMaster, Add, Edit(u64), Type(Input, ui.FieldChange), AddSite, Save
     CopyUser, CopyPassword, CopyCode, CopyNotes, CopyVersion
 }
@@ -59,7 +71,7 @@ struct State {
     version: str, logo: ui.ImageId = ui.ImageId.none(), vault: Vault = Vault {}, page: Page = .List
     origin: ui.TextField = ui.TextField {}, password: ui.TextField = ui.TextField {}, search: ui.TextField = ui.TextField {}
     form: LoginForm = LoginForm {}, secret: Option<Secret> = .None, visible: bool = false, error: str = "", copied: str = ""
-    pending: str = "refresh"
+    pending: str = "refresh", phone: bool = false, update: str = ""
 }
 
 fn State.wants_master(s: State) -> bool {
@@ -139,24 +151,22 @@ fn State.finish(mut s: State, move reply: Reply) {
     s.error = reply.error ?? "Unexpected portal response"
 }
 
-@derive(abi.C)
-shareable extern service Chrome {
-    fn send(action: [u8], value: [u8], selected: [u8]) = "popup_send";
-}
+/// The platform the app runs on. Messages are JSON both ways: an Ask out, a Reply back.
+pub service Host { fn post(bytes: [u8]); }
 
-fn State.ask(mut s: State, action: str, value: str = "", selected: str = "") needs { Chrome } {
+fn State.ask(mut s: State, action: str, value: str = "", selected: str = "") needs { Host } {
     s.pending = action.clone()
     s.error = ""
     s.copied = ""
-    Chrome.send(action, value, selected)
+    Host.post(std.bytes.of_str(std.json.encode(Ask { action: action.clone(), value: value.clone(), selected: selected.clone() })))
 }
 
-fn State.clipboard(mut s: State, text: str, label: str) needs { Chrome } {
+fn State.clipboard(mut s: State, text: str, label: str) needs { Host } {
     s.ask("copy", text)
     s.copied = "Copied $label"
 }
 
-fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
+fn State.on(mut s: State, move msg: Msg) needs { Host } {
     if msg is .Close { s.ask("close"); return }
     if !s.pending.is_empty() { return }
     match msg {
@@ -201,6 +211,8 @@ fn State.on(mut s: State, move msg: Msg) needs { Chrome } {
         .Lock => s.ask("lock")
         .Import => s.ask("open_import")
         .Scan => s.ask("scan")
+        .Setup => s.ask("setup")
+        .Install => s.ask("install", s.update)
         .Use(i) => s.ask("use", s.vault.keys[i].name.clone())
         .Cancel => s.ask("cancel")
         .Fill(i) => s.ask("fill_login", s.vault.logins[i].id.clone())

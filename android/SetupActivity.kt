@@ -83,7 +83,7 @@ class SetupActivity : Activity() {
     }
 
     override fun onStop() {
-        if (!isFinishing && !isChangingConfigurations) java.io.File(cacheDir, "unlock.away").writeText("")
+        if (!isFinishing && !isChangingConfigurations) OpenVault.close()
         super.onStop()
     }
 

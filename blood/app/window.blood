@@ -1,0 +1,65 @@
+namespace pass
+
+pub struct Window {
+    runner: ui.app.Runner<ui.app.Main, Msg>, state: State, icon: Vec<u8>
+    dark: bool = false, asked: bool = false, width: f32 = 0.0, height: f32 = 0.0, fonts: str = "", back: bool = false
+}
+
+pub fn Window.is_dark(w: Window) -> bool { w.dark }
+
+pub fn Window.open() -> Window needs { ui.WindowHost } { Window { runner: ui.app.Runner.open<ui.app.Main, Msg>(), state: State { version: "" }, icon: [] } }
+
+/// One JSON message from the platform.
+pub fn Window.receive(mut w: Window, data: [u8]) {
+    let reply = std.json.decode<Reply>(std.text.from_utf8_lossy(data)) ?? Reply { kind: "error" }
+    if reply.kind == "hello" {
+        w.state.version = reply.version.clone()
+        w.icon = std.enc.base64_decode_vec(reply.icon, .Standard) ?? []
+        w.state.phone = !reply.fonts.is_empty()
+        w.fonts = reply.fonts.clone()
+        w.dark = reply.dark
+    } else if reply.kind == "theme" { w.dark = reply.dark } else if reply.kind == "update" { w.state.update = reply.update.clone() } else if reply.kind == "back" { w.back = true } else { w.state.finish(move reply) }
+    w.runner.invalidate_all()
+}
+
+/// Returns false once the window has closed.
+pub fn Window.turn(mut w: Window, width: f32, height: f32, dark: bool) -> bool needs { nako.native.Window, Host } {
+    if w.width != width || w.height != height || w.dark != dark {
+        w.width = width
+        w.height = height
+        w.dark = dark
+        w.runner.invalidate_all()
+    }
+    if !w.fonts.is_empty() {
+        for (face, name) in [(0u8, "Regular"), (1u8, "Medium"), (2u8, "SemiBold")] { w.runner.font(face, "${w.fonts}/Inter-$name.ttf") }
+        w.fonts = ""
+    }
+    if w.back {
+        w.back = false
+        // Nothing is left to go back to, so the phone's own Back leaves the app.
+        if w.state.page is .List || w.state.vault.prompt is .Some(_) { w.state.ask("leave"); w.state.pending = "" }
+        else { w.state.on(.Back); w.runner.invalidate_all() }
+    }
+    let palette = colors(w.dark)
+    let asks = w.state.wants_master()
+    let running = w.runner.next(mut w.state,
+        { _, mut sh => sh.window(ui.app.MAIN, "nakopass", width, height) },
+        { _, s, mut v => s.draw(mut v, palette) },
+        { _, mut s, move msg, mut _cmds => s.on(move msg) })
+    if !running { w.runner.close(); return false }
+    // The field can only take the keyboard once it has been drawn.
+    if asks && !w.asked {
+        w.runner.send(mut w.state, ui.app.MAIN, .FocusMaster, { _, move _msg, mut cmds => cmds.focus(master_id()) })
+        w.runner.wake_now()
+    }
+    w.asked = asks
+    if !w.icon.is_empty() && w.runner.find_slot(ui.app.MAIN) is .Some(slot) && move w.runner.take_slot(slot) is .Some(live) {
+        defer w.runner.restore_slot(slot, move live)
+        if move (try image.png_decode(w.icon, image.Caps {}, .Libpng)).ok() is .Some(pic) {
+            w.state.logo = live.sh.upload_image(pic.pixels, pic.w.to_u64(), pic.h.to_u64())
+            live.session.scene.invalidate()
+        }
+        w.icon = []
+    }
+    true
+}

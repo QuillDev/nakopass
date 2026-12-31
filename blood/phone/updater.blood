@@ -1,0 +1,24 @@
+namespace phone
+
+priv const RELEASES: str = "https://github.com/QuillDev/nakopass/releases/download/android-latest/latest.json"
+/// `android/pubkey.txt` in Base64.
+priv const RELEASE_KEY: str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgNzNGQkMxNUFCRDRFOUFFRQpSV1R1bWs2OVdzSDdjMHprQzlBbjVqL09uNlB5c0d2Zk9PUlJjcHVkYWNIYjM2QUdqaE5QZkJSQQo="
+priv const MOST_BYTES: u64 = 104_857_600
+
+/// Downloads a newer signed APK to `update.apk` in the cache. The activity installs it once asked.
+/// Settings shows it on the next turn, and opening Settings is one.
+fn answer_updates(checks: std.sync.Channel<Hello>, staged: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } {
+    while (try checks.recv()) is .Ok(hello) {
+        // A check nobody asked for keeps quiet when it fails.
+        if (try stage(hello)).ok() is .Some(.Some(version)) { let _ = staged.send(version.clone()) }
+    }
+}
+
+priv fn stage(hello: Hello) -> Option<str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, http.Tls, http.HostLookup } fails { nako.update.Error } {
+    let feed = nako.update.Feed { url: RELEASES.clone(), system: "android-arm64", current: hello.version.clone(), strict: true }
+    let .Some(found) = nako.update.latest(feed)? else { return .None }
+    let bytes = nako.update.download(feed, found, RELEASE_KEY, .VersionAndFile("nakopass-${found.version}-android-arm64.apk"), MOST_BYTES)?
+    nako.update.tidy(hello.cache, "update.apk")
+    let _ = nako.update.stage(hello.cache, "update.apk", bytes)?
+    .Some(found.version.clone())
+}

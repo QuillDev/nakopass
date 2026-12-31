@@ -1,0 +1,11 @@
+/// The nakopass app, shared by every platform. A platform supplies the window and answers what the app asks.
+Package {
+    name: "pass"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "nako.ui", allow_ffi: true }
+        Dep { name: "nako.native", allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+}

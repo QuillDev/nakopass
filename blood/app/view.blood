@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 fn host(origin: str) -> str { if origin.starts_with("https://") { origin[8..].clone() } else { origin.clone() } }
 
@@ -127,6 +127,7 @@ priv fn State.confirm(s: State, mut v: ui.View<Msg>, c: Colors, p: Prompt) {
             if offer { c.button(mut v, "Use browser", .Normal, .Browser, 40.0, ready) }
             if !choose { c.button(mut v, if ready { submit } else { "Please wait…" }, .Primary, .Submit, 40.0, ready) }
         }
+        if p.kept { c.button(mut v, "Use fingerprint", .Normal, .Refresh, 40.0, ready) }
         if !offer { v.row("portal", ui.Box { justify: .End }) { mut v => c.button(mut v, "Change portal", .Plain, .Change) } }
     }
 }

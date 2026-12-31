@@ -1,5 +1,5 @@
 import { unlock } from "./portal.js";
-import { createWindow } from "./blood/native.js";
+import { openPanel } from "./blood/extension.js";
 import { normalizePortalOrigin } from "./webauthn.js";
 
 // Bind every action to the tab that opened this popup, even after an async permission prompt.
@@ -178,45 +178,23 @@ async function command(action, value, selected) {
 
 const status = document.querySelector("#status");
 function failed() {
-  document.querySelector("canvas").hidden = true;
   status.hidden = false;
   status.textContent = "Could not start nakopass. Reload the extension.";
 }
 
 async function start() {
   const encoder = new TextEncoder(), decoder = new TextDecoder();
-  const dark = matchMedia("(prefers-color-scheme: dark)");
-  const fonts = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold"];
   const icon = fetch("icons/icon-128.png").then(r => r.bytes());
-  const host = await createWindow({
-    ready: Promise.all(fonts.map(name => document.fonts.load(`14px ${name}`))),
+  const panel = await openPanel({
     onError: failed,
-    imports: {
-      popup_send(ap, an, vp, vn, sp, sn) {
-        void run(read(ap, an), read(vp, vn), read(sp, sn)).catch(host.fail);
-      },
+    onMessage(bytes) {
+      const { action, value, selected } = JSON.parse(decoder.decode(bytes));
+      void run(action, value, selected);
     },
   });
-  const { wasm, signal } = host;
-  const bytes = (ptr, len) => new Uint8Array(wasm.memory.buffer, ptr >>> 0, len);
-  const read = (ptr, len) => decoder.decode(bytes(ptr, len));
-  function pass(data, use) {
-    const size = data.length || 1;
-    const ptr = wasm.blood_alloc(size, 16);
-    bytes(ptr, data.length).set(data);
-    let result;
-    try { result = use(ptr, data.length); }
-    finally { bytes(ptr, data.length).fill(0); }
-    // A trap retires the instance. Wipe the input, but only free on success.
-    if (!signal.aborted) wasm.blood_free(ptr, size);
-    return result;
-  }
-  let id;
+  const { signal } = panel;
   let ticking;
-  function show(reply) {
-    pass(encoder.encode(reply), (p, n) => wasm.popup_reply(id, p, n));
-    host.wake();
-  }
+  function show(reply) { panel.send(encoder.encode(reply)); }
   // Keeps an open login's one-time code current.
   function countDown(login, { code, remaining_ms, period_ms }) {
     const ends = performance.now() + remaining_ms;
@@ -245,17 +223,9 @@ async function start() {
     if (kind === "secret" && secret.totp) countDown(secret.id, secret.totp);
     if (kind === "totp" && totp) countDown(value, totp);
   }
-  try {
-    const logo = await icon;
-    if (signal.aborted) return;
-    id = pass(encoder.encode(chrome.runtime.getManifest().version), (vp, vn) =>
-      pass(logo, (p, n) => wasm.popup_open(vp, vn, p, n)));
-    await run("refresh");
-    if (signal.aborted) return;
-    status.hidden = true;
-    dark.addEventListener("change", host.wake, { signal });
-    host.run(() => wasm.popup_turn(id, innerWidth, innerHeight, Number(dark.matches)));
-  } catch (error) { host.fail(error); }
+  status.hidden = true;
+  show(JSON.stringify({ kind: "hello", version: chrome.runtime.getManifest().version, icon: (await icon).toBase64() }));
+  await run("refresh");
 }
 
 start().catch(failed);

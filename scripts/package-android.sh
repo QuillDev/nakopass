@@ -4,11 +4,9 @@
 # are set; otherwise falls back to a local preview keystore separate from Nako's release keys.
 set -euo pipefail
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK directory}"
-ndk=${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
-bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 jar="$ANDROID_HOME/platforms/android-36/android.jar"
-api=26
+api=29
 
 kotlinc_real=$(readlink -f "$(command -v kotlinc)")
 kotlin_home=$(cd "$(dirname "$kotlinc_real")/.." && pwd)
@@ -25,54 +23,29 @@ done
 [[ -n $stdlib ]] || { echo 'kotlin-stdlib.jar not found' >&2; exit 1; }
 bash scripts/test-android.sh
 
-case ${1:-arm64-v8a} in
-    arm64-v8a) abi=arm64-v8a; target=aarch64-linux-android;;
-    x86_64) abi=x86_64; target=x86_64-linux-android;;
-    *) echo 'Expected arm64-v8a or x86_64' >&2; exit 2;;
-esac
+[[ ${1:-arm64-v8a} == arm64-v8a ]] || { echo "Only arm64-v8a is supported" >&2; exit 2; }
+abi=arm64-v8a
 
-base_ver=$(sed -nE 's/^version = "([^"]+)"/\1/p' clients/Cargo.toml | head -n1)
-version="${VERSION:-${base_ver:-0.3.0}}"
+base_ver=$(cat android/VERSION)
+version="${VERSION:-$base_ver}"
 version_code="${VERSION_CODE:-3}"
 
 out="${OUT_APK:-$PWD/dist/nakopass-$abi.apk}"
 mkdir -p "$(dirname "$out")"
 
-if [[ -z ${CARGO_TARGET_DIR:-} ]]; then
-  base_target="$PWD/clients/target"
-  target_dir="$base_target/android-$abi"
-  mkdir -p "$target_dir"
-  if [[ -d "$base_target/$target" && ! -e "$target_dir/$target" ]]; then
-    mv "$base_target/$target" "$target_dir/$target"
-  fi
-  if [[ -d "$base_target/release" && ! -e "$target_dir/release" ]]; then
-    cp -a --reflink=auto "$base_target/release" "$target_dir/release" 2>/dev/null \
-      || cp -a "$base_target/release" "$target_dir/release"
-  fi
-else
-  target_dir="$CARGO_TARGET_DIR"
-fi
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cd clients
-cc="$bin/${target}${api}-clang"
-key=${target//-/_}
-export "CC_$key=$cc" "AR_$key=$bin/llvm-ar" "CARGO_TARGET_${key^^}_LINKER=$cc"
-export NAKOPASS_VERSION="$version"
+lib=$PWD/blood/phone/build/lib/$abi
+(cd blood && bash nako-native/android-view/build.sh phone "$lib")
 
-source ../scripts/build-client.sh "$target"
-
-rune=$(cargo metadata --locked --offline --format-version 1 --filter-platform "$target" | python3 -c 'import json,sys,pathlib; print(next(pathlib.Path(p["manifest_path"]).parent for p in json.load(sys.stdin)["packages"] if p["name"]=="rune"))')
-so="$target_dir/$target/$profile/libnakopass.so"
-python3 "$rune/../../scripts/check_android_so.py" --so "$so" --clang "$cc" --nm "$bin/llvm-nm" --readelf "$bin/llvm-readelf" --require-symbol JNI_OnLoad
-
-mkdir -p "$work/dex" "$work/res/drawable-nodpi" "$work/apk/lib/$abi" "$work/gen" "$work/r-classes"
-cp ../extension/icons/icon-128.png "$work/res/drawable-nodpi/icon.png"
+mkdir -p "$work/dex" "$work/res/drawable-nodpi" "$work/apk/lib/$abi" "$work/apk/assets/fonts" "$work/gen" "$work/r-classes"
+cp extension/icons/icon-128.png "$work/res/drawable-nodpi/icon.png"
+cp extension/icons/icon-128.png "$work/apk/assets/icon.png"
+cp android/fonts/* "$work/apk/assets/fonts/"
 if [[ -d android/res ]]; then
   cp -a android/res/. "$work/res/"
 fi
-cp "$so" "$work/apk/lib/$abi/"
+cp "$lib"/libnako_{host,native}.so "$work/apk/lib/$abi/"
 
 sed \
   -e "s/@VERSION_CODE@/$version_code/g" \
@@ -89,8 +62,8 @@ sed \
   -o "$work/raw.apk" \
   "$work/res.zip"
 
+java_sources=(blood/nako-native/android-view/src/moe/quill/nativeui/*.java)
 kt_sources=(
-  "$rune"/android/src/main/java/dev/rune/*.kt
   android/*.kt
 )
 
@@ -105,7 +78,7 @@ dex_cache_dir=${ANDROID_DEX_CACHE_DIR-${XDG_CACHE_HOME:-$HOME/.cache}/nakopass/a
 dex_cache_entry=""
 if [[ -n $dex_cache_dir ]]; then
   dex_cache_key=$(
-    python3 - "$api" "$jar" "$stdlib" "$kotlin_home" "$tools" "$work/gen/bot/nako/pass/R.java" "${kt_sources[@]}" "${res_sources[@]}" <<'PY'
+    python3 - "$api" "$jar" "$stdlib" "$kotlin_home" "$tools" "$work/gen/bot/nako/pass/R.java" "${java_sources[@]}" "${kt_sources[@]}" "${res_sources[@]}" <<'PY'
 import hashlib, os, sys
 
 api, android_jar, kotlin_stdlib, kotlin_home, build_tools, r_java = sys.argv[1:7]
@@ -152,7 +125,7 @@ if [[ -n $dex_cache_entry && -f "$dex_cache_entry/.ready" ]] && compgen -G "$dex
   touch "$dex_cache_entry" 2>/dev/null || true
   cp "$dex_cache_entry"/classes*.dex "$work/apk/"
 else
-  javac --release 11 -d "$work/r-classes" "$work/gen/bot/nako/pass/R.java"
+  javac --release 11 -cp "$jar" -d "$work/r-classes" "$work/gen/bot/nako/pass/R.java" "${java_sources[@]}"
   jar cf "$work/r.jar" -C "$work/r-classes" .
   kotlinc -cp "$jar:$work/r.jar" -jvm-target 11 -d "$work/classes.jar" "${kt_sources[@]}"
   "$tools/d8" --release --lib "$jar" --min-api "$api" --output "$work/dex" "$work/classes.jar" "$work/r.jar" "$stdlib"
@@ -185,7 +158,7 @@ PY
   fi
 fi
 
-(cd "$work/apk" && zip -qr "$work/raw.apk" classes*.dex lib)
+(cd "$work/apk" && zip -qr "$work/raw.apk" classes*.dex lib assets)
 "$tools/zipalign" -f -P 16 4 "$work/raw.apk" "$work/aligned.apk"
 
 if [[ -n ${NAKOPASS_ANDROID_KEYSTORE:-} && -n ${NAKOPASS_ANDROID_KEYSTORE_PASSWORD:-} ]]; then

@@ -1,4 +1,4 @@
-namespace popup
+namespace pass
 
 const BACK: str = "m12 19-7-7 7-7M5 12h15"
 const NEXT: str = "m9 18 6-6-6-6"

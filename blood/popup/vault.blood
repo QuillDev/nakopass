@@ -126,19 +126,19 @@ fn State.detail(s: State, mut v: ui.View<Msg>, c: Colors, i: u64) {
         if one.has_totp || one.totp.is_some() {
             v.row("otp", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.col("value", ui.Box { gap: 2.0 }) { mut v =>
+                    note(mut v, "One-time code", c.muted)
                     if one.totp is .Some(t) {
-                        let seconds = std.num.max(1, (t.remaining_ms + 999) / 1000)
-                        note(mut v, "One-time code · ${seconds}s", c.muted)
                         let code = t.code
                         let text = if code.len() == 6 && code.is_char_boundary(3) { "${code[..3]} ${code[3..]}" } else { code.clone() }
                         line(mut v, "code", text, words(c.ink, 14.0, 1))
                     } else {
-                        note(mut v, "One-time code", c.muted)
                         line(mut v, "code", "Tap refresh", words(c.ink, 14.0, 1))
                     }
                 }
-                c.tool(mut v, "Refresh OTP", REFRESH, .RefreshCode)
-                if one.totp.is_some() { c.tool(mut v, "Copy OTP", COPY, .CopyCode) }
+                if one.totp is .Some(t) {
+                    c.countdown(mut v, t)
+                    c.tool(mut v, "Copy OTP", COPY, .CopyCode)
+                } else { c.tool(mut v, "Refresh OTP", REFRESH, .RefreshCode) }
             }
         }
         if one.notes is .Some(notes) {

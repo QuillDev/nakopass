@@ -5,7 +5,8 @@ use nako_rune_ui::{
     rune_kit::{self, Button, ButtonVariant as Style, IconButton, IconButtonVariant, Kit},
 };
 use rune::{
-    AppHandle, AppSpec, Cx, El, Pixels, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text,
+    AppHandle, AppSpec, Color, Cx, El, LineCap, Path, Pixels, ScrollSpec, Shape, SurfaceFit, TextEdit,
+    canvas, col, el, icon, row, text,
 };
 use serde::Deserialize;
 #[cfg(target_os = "android")]
@@ -89,6 +90,7 @@ impl Login {
 struct TotpCode {
     code: String,
     remaining_ms: i64,
+    period_ms: i64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -339,6 +341,31 @@ fn format_otp(code: &str) -> String {
         code.to_owned()
     }
 }
+/// The seconds a one-time code has left, in a ring that empties as they run out.
+fn countdown(k: &Kit, code: &TotpCode) -> El {
+    use std::f32::consts::TAU;
+    let secs = ((code.remaining_ms.max(0) + 999) / 1000).max(1);
+    let left = (secs as f32 * 1000. / code.period_ms.max(1) as f32).clamp(0., 1.);
+    let ink = if secs <= 5 {
+        k.c.danger.fg
+    } else {
+        Color::srgb(0xdb2777)
+    };
+    let arc = |turn: f32| Path::arc([16., 16.], 13., -TAU / 4., TAU * (turn - 0.25));
+    let ring = Shape::new()
+        .stroke_path(&arc(1.), 2.5, LineCap::Butt, k.c.border_base)
+        .stroke_path(&arc(left), 2.5, LineCap::Round, ink);
+    row()
+        .size(32., 32.)
+        .justify_center()
+        .center_y()
+        .child(canvas(ring).absolute(0., 0.).size(32., 32.))
+        .child(
+            text(secs.to_string())
+                .font(k.ty.text_small)
+                .color(k.c.text_base),
+        )
+}
 fn field_row(k: &Kit, label: &str, value: String, buttons: El) -> El {
     row()
         .w_full()
@@ -450,18 +477,11 @@ fn login_detail(s: &State, k: &Kit, id: &str) -> El {
             body = body.child(field_row(k, "Password", shown, btns));
         }
         if let Some(totp) = &rev.totp {
-            let secs = ((totp.remaining_ms.max(0) + 999) / 1000).max(1);
             let copy_val = totp.code.clone();
-            let refresh_id = id.to_owned();
             let btns = row()
                 .gap(4.)
-                .child(
-                    IconButton::new(&icons::REFRESH)
-                        .variant(IconButtonVariant::Ghost)
-                        .label("Refresh OTP")
-                        .on_press(move |s: &mut State| s.run(Action::Totp(refresh_id.clone())))
-                        .build(k),
-                )
+                .center_y()
+                .child(countdown(k, totp))
                 .child(
                     IconButton::new(&icons::COPY)
                         .variant(IconButtonVariant::Ghost)
@@ -473,7 +493,7 @@ fn login_detail(s: &State, k: &Kit, id: &str) -> El {
                 );
             body = body.child(field_row(
                 k,
-                &format!("One-time code · {secs}s"),
+                "One-time code",
                 format_otp(&totp.code),
                 btns,
             ));

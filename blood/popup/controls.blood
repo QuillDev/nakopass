@@ -67,6 +67,23 @@ fn Colors.field(c: Colors, framed: bool = false) -> nako.ui.EntryLook {
     nako.ui.EntryLook { h: 40.0, look, hint: .Some(c.muted) }
 }
 
+/// The seconds a one-time code has left, in a ring that empties as they run out.
+fn Colors.countdown(c: Colors, mut v: ui.View<Msg>, code: Code) {
+    let seconds = std.num.max(1, (code.remaining_ms + 999) / 1000)
+    let left = std.num.clamp(seconds.to_f32() * 1000.0 / std.num.max(code.period_ms, 1).to_f32(), 0.0, 1.0)
+    let ink = if seconds <= 5 { c.danger } else { rgb(0xdb2777) }
+    v.stack("countdown", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
+        v.canvas_static("ring", ui.Size { w: 32.0, h: 32.0 }) { mut p =>
+            let middle = ui.canvas.Pt.new(16.0, 16.0)
+            let top = 0.0 - ui.motion.TAU / 4.0
+            p.arc(middle, 13.0, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width: 2.5, ink: c.line })
+            p.arc(middle, 13.0, top, top + ui.motion.TAU * left, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+        }
+        let look = ui.Style { font: ui.Font.aligned(11.0, 1, .Center), color: .Some(c.ink) }
+        v.col("number", ui.Box { h: .Fill, justify: .Center }) { mut v => v.text_box("seconds", "$seconds", .Fill, .Fixed(15.0), v.style(look)) }
+    }
+}
+
 fn logo(mut v: ui.View<Msg>, image_id: ui.ImageId, size: f32) {
     v.stack("logo", ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { radius: size * 0.25, clip_children: true }) }) { mut v =>
         v.image("picture", ui.Size { w: size, h: size }, image_id)
